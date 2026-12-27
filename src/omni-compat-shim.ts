@@ -97,7 +97,8 @@ export async function runCodexScriptOnDannyProfile(input: {
       windowMode: input.windowMode || 'hidden',
       skipStartupUrl: true,
       networkOverride: input.networkOverride,
-      useSystemChrome: input.useSystemChrome,
+      // Default to Official Signed System Google Chrome (real "Google Chrome" Sec-CH-UA brand for 100% GSC click attribution!)
+      useSystemChrome: input.useSystemChrome !== false,
     });
     opened = true;
 

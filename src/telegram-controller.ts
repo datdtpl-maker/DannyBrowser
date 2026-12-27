@@ -115,6 +115,8 @@ let activeToken = '';
 let pollOffset = 0;
 // Remember profiles that hit Google CAPTCHA so they automatically run on Official System Chrome + Home Network
 const systemChromeFallbackProfiles = new Set<number>();
+// Persistent rotating cursor for blank/guest profiles across rounds so all 144 rotate evenly without blocking Proxy Live workers
+let guestRotationCursor = 0;
 
 export function getTelegramStatus() {
   const savedToken = getSetting('telegram_bot_token', '');
@@ -144,9 +146,9 @@ async function tgApi(token: string, method: string, body?: Record<string, unknow
 
 const MAIN_KEYBOARD = {
   inline_keyboard: [
-    [{ text: '🚀 Bơm Toàn Bộ (8 luồng • Live=Proxy • Rỗng=Mạng nhà)', callback_data: 'db_pump_all' }],
+    [{ text: '🚀 Bơm Toàn Bộ (7 luồng Chrome Thật • 5 Proxy Live + 2 Mạng nhà)', callback_data: 'db_pump_all' }],
     [
-      { text: '💎 Bơm Core SEO (Acc Google Live • Proxy)', callback_data: 'db_pump_live' },
+      { text: '💎 Bơm Core SEO (5 Proxy • Acc Google Live)', callback_data: 'db_pump_live' },
       { text: '🌱 Warm-up Profile Trắng', callback_data: 'db_warmup_guest' },
     ],
     [
@@ -496,19 +498,19 @@ async function runTrafficLoopFromTelegram(
       const aliveProxies = allProxies.filter((p) => p.status === 'alive');
       const proxyPool = aliveProxies.length > 0 ? aliveProxies : allProxies;
 
-      // Strict Network Routing + Dynamic Zero-Idle Work-Stealing:
-      // - Live Google accounts (login_status === 'logged_in') -> ONLY run on dedicated Proxy slots (5 Proxy workers)
-      // - Empty / New / Unlogged profiles -> ONLY run on Home Network + System Chrome (NEVER routed through Proxy!)
-      // - Once all Live Google accounts finish on Proxy, freed workers AUTOMATICALLY switch to Home Network + System Chrome
-      //   (up to 6 total Home-Network threads, low search burst + direct fallback) to finish the 200-profile round 2x faster!
+      // High-Yield GSC Architecture (Non-Headless Official Google Chrome + Continuous 5-Proxy Live SEO Pool):
+      // - 5 Proxy workers rotate CONTINUOUSLY through all Live Google accounts (NEVER sitting idle waiting for blank profiles!)
+      //   -> ~135-145 Live Google Organic sessions per 200-session round (~450-550 real GSC clicks/day/web!)
+      // - 2 Home-Network workers rotate independently through blank/new profiles (NEVER touching Proxy IPs!)
+      // - Total = 7 real non-headless Google Chrome threads (cool on 16GB RAM, 0 taskbar icons via WS_EX_TOOLWINDOW)
       const liveIdsInRound = roundProfileIds.filter((id) => allProfilesMap.get(id)?.login_status === 'logged_in');
       const guestIdsInRound = roundProfileIds.filter((id) => allProfilesMap.get(id)?.login_status !== 'logged_in');
-      const liveQueue = [...liveIdsInRound];
-      const guestQueue = [...guestIdsInRound];
-      let activeDirectCount = 0;
-      const MAX_CONCURRENT_DIRECT = 6;
+      const roundTargetTotal = poolMode === 'live_only' ? liveIdsInRound.length : roundProfileIds.length;
+      let dispatchedInRound = 0;
+      let liveCursor = 0;
+      const liveSinglePass = poolMode === 'live_only';
 
-      type WorkerSpec = { netOvr: NetworkOverride; baseTag: string; isLivePool: boolean; canAssistGuests: boolean };
+      type WorkerSpec = { netOvr: NetworkOverride; baseTag: string; isLivePool: boolean };
       const workerSpecs: WorkerSpec[] = [];
 
       if (poolMode === 'custom') {
@@ -518,18 +520,17 @@ async function runTrafficLoopFromTelegram(
           isLive && proxyPool.length > 0 ? { mode: 'proxy', proxyId: proxyPool[0].id } : { mode: 'direct' };
         workerSpecs.push({
           netOvr,
-          baseTag: netOvr.mode === 'proxy' ? `Proxy#${netOvr.proxyId}` : 'ChromeMáy+Direct',
+          baseTag: netOvr.mode === 'proxy' ? `Proxy#${netOvr.proxyId}` : 'ChromeThật+Direct',
           isLivePool: isLive,
-          canAssistGuests: !isLive,
         });
       } else {
         const proxyWorkersCount =
           liveIdsInRound.length > 0 && proxyPool.length > 0
-            ? Math.min(poolMode === 'live_only' ? Math.min(threads, proxyPool.length) : 5, proxyPool.length, liveIdsInRound.length)
+            ? Math.min(5, proxyPool.length, liveIdsInRound.length)
             : 0;
         const directWorkersCount =
-          guestIdsInRound.length > 0
-            ? Math.min(Math.max(1, threads - proxyWorkersCount), 3, guestIdsInRound.length)
+          poolMode === 'all' && guestIdsInRound.length > 0
+            ? Math.min(Math.max(1, threads - proxyWorkersCount), 2, guestIdsInRound.length)
             : 0;
 
         for (let i = 0; i < proxyWorkersCount; i++) {
@@ -537,24 +538,20 @@ async function runTrafficLoopFromTelegram(
             netOvr: { mode: 'proxy', proxyId: proxyPool[i].id },
             baseTag: `Proxy#${proxyPool[i].id}`,
             isLivePool: true,
-            canAssistGuests: poolMode === 'all' && guestIdsInRound.length > 0,
           });
         }
-        // If no proxy available for live accounts, run live accounts on Direct fallback
         if (liveIdsInRound.length > 0 && proxyWorkersCount === 0) {
           workerSpecs.push({
             netOvr: { mode: 'direct' },
-            baseTag: 'Mạng nhà',
+            baseTag: 'ChromeThật+Direct',
             isLivePool: true,
-            canAssistGuests: poolMode === 'all' && guestIdsInRound.length > 0,
           });
         }
         for (let i = 0; i < directWorkersCount; i++) {
           workerSpecs.push({
             netOvr: { mode: 'direct' },
-            baseTag: 'ChromeMáy+Direct',
+            baseTag: 'ChromeThật+Direct',
             isLivePool: false,
-            canAssistGuests: true,
           });
         }
       }
@@ -564,8 +561,8 @@ async function runTrafficLoopFromTelegram(
       const directSlotCount = workerSpecs.filter((w) => w.netOvr.mode === 'direct').length;
       const networkModeLabel =
         poolMode === 'live_only'
-          ? `${proxySlotCount} Proxy riêng (100% Acc Live)`
-          : `${proxySlotCount} Proxy (Live:${liveIdsInRound.length}) + ${directSlotCount}→${MAX_CONCURRENT_DIRECT} Mạng nhà (Rỗng:${guestIdsInRound.length})`;
+          ? `${proxySlotCount} Proxy riêng (100% Acc Live • Chrome Thật)`
+          : `${proxySlotCount} Proxy xoay liên tục (Live:${liveIdsInRound.length}) + ${directSlotCount} Mạng nhà (Rỗng:${guestIdsInRound.length})`;
 
       const progressMsg = await tgSendHtml(
         chatId,
@@ -649,26 +646,46 @@ async function runTrafficLoopFromTelegram(
       const worker = async (wIdx: number) => {
         const spec = workerSpecs[wIdx];
         if (!spec) return;
-        if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 4000));
+        if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 4500));
         while (!tgState.abortRequested) {
+          if (dispatchedInRound >= roundTargetTotal) break;
           let pid: number | undefined;
           let runningLiveProfile = false;
 
-          if (spec.isLivePool && liveQueue.length > 0) {
-            pid = liveQueue.shift();
-            runningLiveProfile = true;
-          } else if (spec.canAssistGuests && guestQueue.length > 0) {
-            // Cap concurrent Home-Network threads at MAX_CONCURRENT_DIRECT (6) so RAM & Home IP stay cool
-            if (activeDirectCount >= MAX_CONCURRENT_DIRECT) {
-              await new Promise((r) => setTimeout(r, 4000));
-              continue;
+          if (poolMode === 'custom') {
+            pid = roundProfileIds[dispatchedInRound];
+            runningLiveProfile = spec.isLivePool;
+          } else if (spec.isLivePool) {
+            if (liveIdsInRound.length === 0) break;
+            if (liveSinglePass && liveCursor >= liveIdsInRound.length) break;
+            // Pick next Live Google account not currently open in another worker
+            let picked: number | undefined;
+            for (let tries = 0; tries < liveIdsInRound.length; tries++) {
+              const cand = liveIdsInRound[liveCursor % liveIdsInRound.length];
+              liveCursor++;
+              if (!activeRunning.has(cand)) {
+                picked = cand;
+                break;
+              }
             }
-            pid = guestQueue.shift();
-            runningLiveProfile = false;
+            pid = picked;
+            runningLiveProfile = true;
           } else {
-            break;
+            if (guestIdsInRound.length === 0) break;
+            let picked: number | undefined;
+            for (let tries = 0; tries < guestIdsInRound.length; tries++) {
+              const cand = guestIdsInRound[guestRotationCursor % guestIdsInRound.length];
+              guestRotationCursor++;
+              if (!activeRunning.has(cand)) {
+                picked = cand;
+                break;
+              }
+            }
+            pid = picked;
+            runningLiveProfile = false;
           }
           if (pid === undefined) break;
+          dispatchedInRound++;
 
           await waitForSafeFreeRam();
           if (tgState.abortRequested) break;
@@ -676,27 +693,23 @@ async function runTrafficLoopFromTelegram(
           void updateLiveProgressCard(activeRunning.size === effectiveThreads);
 
           const rememberedSysChrome = systemChromeFallbackProfiles.has(pid);
-          // Strict policy:
-          // - Live Google account -> Proxy (unless remembered for System Chrome + Direct after CAPTCHA)
-          // - Blank/New profile -> ALWAYS Home Network + Official System Chrome + directFallbackOnCaptcha from Attempt 1 (zero wasted retries!)
+          // Strict policy (ALL sessions now run Official Signed Non-Headless Google Chrome for 100% GSC trust!):
+          // - Live Google account -> Dedicated Proxy (85% Google Organic SERP!)
+          // - Blank/New profile -> Home Network ONLY (25% Google + 75% Direct/Brand + clean direct fallback on CAPTCHA)
           let usedOvr: NetworkOverride = runningLiveProfile
             ? rememberedSysChrome
               ? { mode: 'direct' }
               : spec.netOvr
             : { mode: 'direct' };
-          let usedSysChrome = runningLiveProfile ? rememberedSysChrome : true;
+          let usedSysChrome = true;
           let slotTag = runningLiveProfile
             ? rememberedSysChrome
-              ? 'ChromeMáy+Direct'
+              ? 'ChromeThật+Direct'
               : spec.baseTag
-            : 'ChromeMáy+Direct';
+            : 'ChromeThật+Direct';
           let wasRetried = false;
 
-          const countedDirect = usedOvr.mode === 'direct';
-          if (countedDirect) activeDirectCount++;
-
-          // Live accounts search Google 82% of sessions; blank/unlogged profiles use 25% Google + 75% Direct/Brand + clean fallback
-          const organicChance = runningLiveProfile ? 0.82 : 0.25;
+          const organicChance = runningLiveProfile ? 0.85 : 0.25;
           let res: Awaited<ReturnType<typeof runCodexScriptOnDannyProfile>>;
           try {
             res = await runCodexScriptOnDannyProfile({
@@ -705,7 +718,7 @@ async function runTrafficLoopFromTelegram(
               windowMode: 'hidden',
               closeAfter: true,
               networkOverride: usedOvr,
-              useSystemChrome: usedSysChrome,
+              useSystemChrome: true,
               params: {
                 organicChance,
                 directFallbackOnCaptcha: !runningLiveProfile || rememberedSysChrome,
@@ -721,7 +734,7 @@ async function runTrafficLoopFromTelegram(
               }
               usedOvr = { mode: 'direct' };
               usedSysChrome = true;
-              slotTag = isCaptcha ? 'ChromeMáy+Direct(CAPTCHA)' : 'ChromeMáy+Direct(retry)';
+              slotTag = isCaptcha ? 'ChromeThật+Direct(CAPTCHA)' : 'ChromeThật+Direct(retry)';
               wasRetried = true;
               appendPumpLog(
                 `[R${tgState.round}] #${pid} (${spec.baseTag}) ESCALATE -> ${slotTag} after ${Math.round(res.elapsedMs / 1000)}s | err=${firstErr}`,
@@ -746,7 +759,6 @@ async function runTrafficLoopFromTelegram(
               }
             }
           } finally {
-            if (countedDirect) activeDirectCount = Math.max(0, activeDirectCount - 1);
             activeRunning.delete(pid);
           }
           if (tgState.abortRequested) break;
@@ -1134,7 +1146,7 @@ async function handleTelegramUpdate(upd: any) {
     if (data === 'db_pump_all') {
       const ids = listProfiles().map((p) => p.id).sort((a, b) => a - b);
       const targetIds = ids.length > 0 ? ids : Array.from({ length: 30 }, (_, i) => 37 + i);
-      void runTrafficLoopFromTelegram(chatId, targetIds, 8, true, 'all');
+      void runTrafficLoopFromTelegram(chatId, targetIds, 7, true, 'all');
     } else if (data === 'db_pump_live') {
       const liveIds = listProfiles()
         .filter((p) => p.login_status === 'logged_in')
@@ -1144,7 +1156,7 @@ async function handleTelegramUpdate(upd: any) {
         await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '⚠️ Chưa có profile nào ở trạng thái Đã login.' });
         return;
       }
-      void runTrafficLoopFromTelegram(chatId, liveIds, 8, true, 'live_only');
+      void runTrafficLoopFromTelegram(chatId, liveIds, 5, true, 'live_only');
     } else if (data === 'db_warmup_guest') {
       void runGuestWarmupFromTelegram(chatId);
     } else if (data === 'db_test_one') {

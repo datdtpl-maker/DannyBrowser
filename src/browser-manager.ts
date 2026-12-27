@@ -1,7 +1,7 @@
 // TypeScript (Node.js ESM, Windows) — Isolated Chrome Anti-Detect Profile Launcher & CDP Session Manager
 
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core';
@@ -201,33 +201,94 @@ function computeWindowRect(slotIdx: number, mode: string, fp: FingerprintConfig)
   return { x: 40 + (slotIdx % 6) * 32, y: 40 + (slotIdx % 6) * 28, w: 1280, h: 820 };
 }
 
+const HIDE_TASKBAR_PS1 = join(APP_ROOT, 'data', 'hide-taskbar.ps1');
+
+function ensureHideTaskbarScript(): string {
+  if (!existsSync(HIDE_TASKBAR_PS1)) {
+    mkdirSync(join(APP_ROOT, 'data'), { recursive: true });
+    const ps = [
+      'param([int]$TargetPid)',
+      'Add-Type -TypeDefinition @"',
+      'using System;',
+      'using System.Runtime.InteropServices;',
+      'public static class DannyWinHide {',
+      '  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);',
+      '  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);',
+      '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);',
+      '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+      '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
+      '  [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);',
+      '  [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);',
+      '  public static void HideFromTaskbar(uint pid) {',
+      '    EnumWindows((hWnd, lParam) => {',
+      '      uint wPid; GetWindowThreadProcessId(hWnd, out wPid);',
+      '      if (wPid == pid && IsWindowVisible(hWnd)) {',
+      '        long ex = GetWindowLongPtr(hWnd, -20).ToInt64();',
+      '        long next = (ex | 0x00000080L) & ~0x00040000L;',
+      '        if (next != ex) {',
+      '          ShowWindow(hWnd, 0);',
+      '          SetWindowLongPtr(hWnd, -20, new IntPtr(next));',
+      '          ShowWindow(hWnd, 4);',
+      '        }',
+      '      }',
+      '      return true;',
+      '    }, IntPtr.Zero);',
+      '  }',
+      '}',
+      '"@',
+      '[DannyWinHide]::HideFromTaskbar([uint32]$TargetPid)',
+    ].join('\r\n');
+    writeFileSync(HIDE_TASKBAR_PS1, ps, 'utf8');
+  }
+  return HIDE_TASKBAR_PS1;
+}
+
+function hideChromeWindowFromTaskbar(pid: number): void {
+  if (process.platform !== 'win32' || !pid || pid <= 0) return;
+  try {
+    const scriptPath = ensureHideTaskbarScript();
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, String(pid)],
+      { windowsHide: true, timeout: 6000 },
+      () => {},
+    );
+  } catch {}
+}
+
 async function applyCdpOverrides(page: Page, fp: FingerprintConfig, windowMode = 'tile'): Promise<void> {
   try {
     const cdp = await page.context().newCDPSession(page);
-    // Keep desktop UA/Sec-CH-UA 100% consistent with real Chromium 141 binary (mismatched UA version breaks Google SIDCC!);
-    // only override UA + full metadata for mobile emulation.
+    // CRITICAL FOR GOOGLE SEARCH CONSOLE (GSC) TRUST:
+    // NEVER call Network.setUserAgentOverride on desktop Chrome — calling it without full metadata wipes Sec-CH-UA & brands=[]!
+    // Only override UA on mobile emulation WITH complete genuine "Google Chrome" userAgentMetadata.
     if (fp.isMobile) {
+      const major = String(fp.chromeMajor || '159');
       await cdp
         .send('Network.setUserAgentOverride', {
           userAgent: fp.userAgent,
           acceptLanguage: fp.languages.join(','),
-          platform: fp.platform,
+          platform: fp.platform || 'Linux armv8l',
+          userAgentMetadata: {
+            brands: [
+              { brand: 'Google Chrome', version: major },
+              { brand: 'Not/A)Brand', version: '8' },
+              { brand: 'Chromium', version: major },
+            ],
+            fullVersionList: [
+              { brand: 'Google Chrome', version: `${major}.0.0.0` },
+              { brand: 'Not/A)Brand', version: '8.0.0.0' },
+              { brand: 'Chromium', version: `${major}.0.0.0` },
+            ],
+            fullVersion: `${major}.0.0.0`,
+            platform: 'Android',
+            platformVersion: '14.0.0',
+            architecture: '',
+            model: 'Pixel 8',
+            mobile: true,
+          },
         })
         .catch(() => {});
-    } else if (windowMode === 'hidden') {
-      // Strip "HeadlessChrome" token when running --headless=new so Google/GA4 see standard Chromium UA
-      const ver = (await cdp.send('Browser.getVersion').catch(() => null)) as { userAgent?: string } | null;
-      const rawUa = String(ver?.userAgent || fp.userAgent || '');
-      const cleanUa = rawUa.replace(/HeadlessChrome/gi, 'Chrome');
-      if (cleanUa && /HeadlessChrome/i.test(rawUa)) {
-        await cdp
-          .send('Network.setUserAgentOverride', {
-            userAgent: cleanUa,
-            acceptLanguage: fp.languages.join(','),
-            platform: fp.platform,
-          })
-          .catch(() => {});
-      }
     }
     await cdp.send('Emulation.setTimezoneOverride', { timezoneId: fp.timezone }).catch(() => {});
     await cdp.send('Emulation.setLocaleOverride', { locale: fp.locale }).catch(() => {});
@@ -541,7 +602,9 @@ export async function openProfile(
       '--mute-audio',
       ...(isHidden
         ? [
-            '--headless=new',
+            // REAL NON-HEADLESS CHROME (NO --headless=new, NO --in-process-gpu, NO disabled canvas!)
+            // Keeps 100% genuine Google Chrome GPU/Canvas/Sec-CH-UA so Google Search Console counts every organic click!
+            // Hidden cleanly off-screen + WS_EX_TOOLWINDOW (0 taskbar icons).
             '--disable-site-isolation-trials',
             '--process-per-site',
             '--renderer-process-limit=2',
@@ -549,10 +612,7 @@ export async function openProfile(
             '--disk-cache-size=20971520',
             '--media-cache-size=10485760',
             '--disable-dev-shm-usage',
-            '--in-process-gpu',
-            '--disable-accelerated-2d-canvas',
-            '--disable-accelerated-video-decode',
-            '--disable-gpu-memory-buffer-video-frames',
+            '--disable-background-media-suspend',
           ]
         : ['--disable-background-media-suspend']),
     ];
@@ -579,11 +639,17 @@ export async function openProfile(
     const proc = spawn(chromePath, args, {
       detached: false,
       stdio: 'ignore',
-      windowsHide: mode === 'hidden',
+      windowsHide: false,
     });
 
     try {
       const wsEndpoint = await waitForCdpEndpoint(cdpPort, 22000);
+      if (isHidden && proc.pid) {
+        hideChromeWindowFromTaskbar(proc.pid);
+        setTimeout(() => {
+          if (proc.exitCode === null && proc.pid) hideChromeWindowFromTaskbar(proc.pid);
+        }, 2500);
+      }
       const browser = await chromium.connectOverCDP(wsEndpoint);
       const context = browser.contexts()[0] || (await browser.newContext());
       const stealthScript = buildStealthInitScript(fp);
