@@ -266,13 +266,27 @@ export function buildStealthInitScript(fp: FingerprintConfig): string {
   defineGetter(Navigator.prototype, 'language', FP.locale);
   defineGetter(Navigator.prototype, 'languages', Object.freeze([...FP.languages]));
 
-  // 2. Screen metrics
+  // 2. Screen & Window geometry (hide negative off-screen -3200,-3200 coords from Google BotGuard / Search risk JS)
   defineGetter(Screen.prototype, 'width', FP.screenWidth);
   defineGetter(Screen.prototype, 'height', FP.screenHeight);
   defineGetter(Screen.prototype, 'availWidth', FP.screenWidth);
   defineGetter(Screen.prototype, 'availHeight', Math.max(400, FP.screenHeight - (FP.isMobile ? 0 : 40)));
   defineGetter(Screen.prototype, 'colorDepth', 24);
   defineGetter(Screen.prototype, 'pixelDepth', 24);
+  if (!FP.isMobile) {
+    const safeX = (FP.seed % 64) + 16;
+    const safeY = (FP.seed % 40) + 16;
+    if (window.screenX < -100 || window.screenY < -100) {
+      defineGetter(window, 'screenX', safeX);
+      defineGetter(window, 'screenY', safeY);
+      defineGetter(window, 'screenLeft', safeX);
+      defineGetter(window, 'screenTop', safeY);
+    }
+    if (window.outerWidth === 0 || window.outerHeight === 0) {
+      defineGetter(window, 'outerWidth', Math.max(window.innerWidth || 1366, 1366));
+      defineGetter(window, 'outerHeight', Math.max((window.innerHeight || 768) + 84, 852));
+    }
+  }
   if (FP.isMobile) {
     defineGetter(window, 'devicePixelRatio', FP.deviceScaleFactor);
   }

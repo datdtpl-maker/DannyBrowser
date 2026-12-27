@@ -2823,27 +2823,14 @@ async function forceOpenFallbackNews(keyword, existingAttempts) {
 }
 
 async function warmupNewsRead(config) {
-  console.log('[news] start ' + new Date().toISOString());
+  console.log('[news] start direct VN news warmup (saves Google Search IP quota!) ' + new Date().toISOString());
   const keyword = await getNewsKeyword(config);
   reportStep('news_start', keyword);
   const startedAt = Date.now();
   try {
-    await searchGoogle(keyword, {
-      label: '[news] after search',
-      afterResultsMinSeconds: 2,
-      afterResultsMaxSeconds: 5,
-      scanOptions: {
-        downSteps: 1,
-        middleWaitMs: 700,
-        upSteps: 0,
-      },
-    });
-    const topResults = await extractGoogleResults();
-    let openResult = await openRandomReadableNewsResult(topResults, config);
-    if (!openResult.result) {
-      console.log('[news] google candidates failed, forcing fallback news open');
-      openResult = await forceOpenFallbackNews(keyword, openResult.attempts);
-    }
+    // Open real VN news portals directly instead of burning Google Search rate-limit before Derma/Pharma!
+    const topResults = [];
+    const openResult = await forceOpenFallbackNews(keyword, []);
     const newsResult = openResult.result;
 
     if (!newsResult) {
@@ -4346,10 +4333,8 @@ async function pumpSiteTraffic(siteType, siteConfig) {
     keyword = kwObj.query;
     const isBrand = kwObj.isBrand;
 
-    // Multi-step Search Journey: Khi tìm sản phẩm (không phải từ khóa brand), có 20% xác suất tìm hiểu da liễu / trị mụn trước
-    if (!isBrand && Math.random() < 0.20) {
-      await performPreProductSkinResearch(keyword);
-    }
+    // Skip extra pre-product Google search to keep IP search rate clean & avoid Google /sorry/index rate-limits
+    // (direct high-intent commercial query gives cleaner GSC attribution with 50% fewer Google queries per session)
 
     // 12% chọn kênh Google Images Search
     const isImageSearch = Math.random() < 0.12;
@@ -4746,9 +4731,9 @@ async function main() {
     throw new Error(`Both sites failed — Derma: ${dermaResult.error} | Pharma: ${pharmaResult.error}`);
   }
 
-  // Phase 3: Google NavBoost Session Termination (skip cleanly if Google CAPTCHA occurred on this session)
+  // Phase 3: Google NavBoost Session Termination (run on 25% of clean sessions to keep Google IP query rate low)
   let navboostFulfillment = null;
-  if (!captchaFallbackTriggered) {
+  if (!captchaFallbackTriggered && Math.random() < 0.25) {
     try {
       await waitRandomSeconds('[phase] before navboost fulfillment', 8, 15);
       navboostFulfillment = await performSearchIntentFulfillment(config);

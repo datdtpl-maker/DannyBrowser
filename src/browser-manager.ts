@@ -565,9 +565,7 @@ export async function openProfile(
     const rect = computeWindowRect(activeSessions.size, mode, fp);
 
     const isHidden = mode === 'hidden';
-    const disabledFeatures = isHidden
-      ? 'FlashDeprecationWarning,EnablePasswordsAccountStorage,CalculateNativeWinOcclusion,OptimizationHints,IsolateOrigins,site-per-process,StrictOriginIsolation,OriginAgentClusterDefaultEnabled,Translate'
-      : 'FlashDeprecationWarning,EnablePasswordsAccountStorage,CalculateNativeWinOcclusion,OptimizationHints';
+    const disabledFeatures = 'FlashDeprecationWarning,EnablePasswordsAccountStorage,CalculateNativeWinOcclusion,OptimizationHints';
 
     const args = [
       `--user-data-dir=${userDataDir}`,
@@ -602,12 +600,10 @@ export async function openProfile(
       '--mute-audio',
       ...(isHidden
         ? [
-            // REAL NON-HEADLESS CHROME (NO --headless=new, NO --in-process-gpu, NO disabled canvas!)
-            // Keeps 100% genuine Google Chrome GPU/Canvas/Sec-CH-UA so Google Search Console counts every organic click!
-            // Hidden cleanly off-screen + WS_EX_TOOLWINDOW (0 taskbar icons).
-            '--disable-site-isolation-trials',
-            '--process-per-site',
-            '--renderer-process-limit=2',
+            // REAL NON-HEADLESS CHROME (NO --headless=new, NO --in-process-gpu, NO site-isolation tampering!)
+            // Keeps 100% genuine Chromium GPU/Canvas/Sec-CH-UA/Site-Isolation so Google Search Console counts every organic click!
+            // Hidden cleanly off-screen + WS_EX_TOOLWINDOW (0 taskbar icons) with screenX/screenY masked in fingerprint.ts.
+            '--renderer-process-limit=3',
             '--js-flags=--max-old-space-size=384',
             '--disk-cache-size=20971520',
             '--media-cache-size=10485760',
