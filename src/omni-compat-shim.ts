@@ -97,8 +97,8 @@ export async function runCodexScriptOnDannyProfile(input: {
       windowMode: input.windowMode || 'hidden',
       skipStartupUrl: true,
       networkOverride: input.networkOverride,
-      // Default to Official Signed System Google Chrome (real "Google Chrome" Sec-CH-UA brand for 100% GSC click attribution!)
-      useSystemChrome: input.useSystemChrome !== false,
+      // Always keep consistent DannyBrowser non-headless Chromium 159 binary so v10 cookies & Google SIDCC sessions NEVER break!
+      useSystemChrome: Boolean(input.useSystemChrome),
     });
     opened = true;
 

@@ -498,13 +498,18 @@ async function runTrafficLoopFromTelegram(
       const aliveProxies = allProxies.filter((p) => p.status === 'alive');
       const proxyPool = aliveProxies.length > 0 ? aliveProxies : allProxies;
 
-      // High-Yield GSC Architecture (Non-Headless Official Google Chrome + Continuous 5-Proxy Live SEO Pool):
-      // - 5 Proxy workers rotate CONTINUOUSLY through all Live Google accounts (NEVER sitting idle waiting for blank profiles!)
-      //   -> ~135-145 Live Google Organic sessions per 200-session round (~450-550 real GSC clicks/day/web!)
+      // High-Yield GSC Architecture (Consistent Non-Headless Chromium 159 + Continuous 5-Proxy Live SEO Pool):
+      // - 5 Proxy workers rotate CONTINUOUSLY through all Live Google accounts (NEVER sitting idle, NEVER switching Chrome binary!)
       // - 2 Home-Network workers rotate independently through blank/new profiles (NEVER touching Proxy IPs!)
-      // - Total = 7 real non-headless Google Chrome threads (cool on 16GB RAM, 0 taskbar icons via WS_EX_TOOLWINDOW)
-      const liveIdsInRound = roundProfileIds.filter((id) => allProfilesMap.get(id)?.login_status === 'logged_in');
-      const guestIdsInRound = roundProfileIds.filter((id) => allProfilesMap.get(id)?.login_status !== 'logged_in');
+      // - If no profile is marked logged_in yet, prioritize Omni + Gmail 1 accounts (59 warm accounts) on the 5 Proxies!
+      const liveIdsInRound = (() => {
+        const logged = roundProfileIds.filter((id) => allProfilesMap.get(id)?.login_status === 'logged_in');
+        if (logged.length > 0) return logged;
+        // Fallback when cookies need re-login: still keep warm Omni + Gmail 1 profiles on the 5 Proxies
+        return roundProfileIds.filter((id) => ['Omni', 'Gmail 1'].includes(allProfilesMap.get(id)?.group_name || ''));
+      })();
+      const liveSet = new Set(liveIdsInRound);
+      const guestIdsInRound = roundProfileIds.filter((id) => !liveSet.has(id));
       const roundTargetTotal = poolMode === 'live_only' ? liveIdsInRound.length : roundProfileIds.length;
       let dispatchedInRound = 0;
       let liveCursor = 0;
@@ -692,21 +697,12 @@ async function runTrafficLoopFromTelegram(
           activeRunning.set(pid, `#${pid}`);
           void updateLiveProgressCard(activeRunning.size === effectiveThreads);
 
-          const rememberedSysChrome = systemChromeFallbackProfiles.has(pid);
-          // Strict policy (ALL sessions now run Official Signed Non-Headless Google Chrome for 100% GSC trust!):
-          // - Live Google account -> Dedicated Proxy (85% Google Organic SERP!)
+          // Consistent non-headless Chromium 159 for ALL profiles (NEVER switch binary -> preserves 100% Gmail cookies & SIDCC!):
+          // - Live/Warm account -> Dedicated Proxy (85% Google Organic SERP!)
           // - Blank/New profile -> Home Network ONLY (25% Google + 75% Direct/Brand + clean direct fallback on CAPTCHA)
-          let usedOvr: NetworkOverride = runningLiveProfile
-            ? rememberedSysChrome
-              ? { mode: 'direct' }
-              : spec.netOvr
-            : { mode: 'direct' };
-          let usedSysChrome = true;
-          let slotTag = runningLiveProfile
-            ? rememberedSysChrome
-              ? 'ChromeThật+Direct'
-              : spec.baseTag
-            : 'ChromeThật+Direct';
+          let usedOvr: NetworkOverride = runningLiveProfile ? spec.netOvr : { mode: 'direct' };
+          let usedSysChrome = false;
+          let slotTag = runningLiveProfile ? spec.baseTag : 'Mạng nhà';
           let wasRetried = false;
 
           const organicChance = runningLiveProfile ? 0.85 : 0.25;
@@ -718,23 +714,21 @@ async function runTrafficLoopFromTelegram(
               windowMode: 'hidden',
               closeAfter: true,
               networkOverride: usedOvr,
-              useSystemChrome: true,
+              useSystemChrome: false,
               params: {
                 organicChance,
-                directFallbackOnCaptcha: !runningLiveProfile || rememberedSysChrome,
+                directFallbackOnCaptcha: !runningLiveProfile,
               },
             });
 
-            // Auto-escalate ANY CAPTCHA or transient crash -> Official System Chrome + Home Network + Direct Fallback (0 CAPTCHA bypass, 0 failed runs!)
+            // Single-session clean recovery on CAPTCHA or transient crash -> retry ONCE on Direct with same Chromium 159 + Direct Fallback
+            // (NEVER permanently ban a Live profile from Proxy, NEVER switch Chrome binary!)
             if (!res.ok && !tgState.abortRequested) {
               const firstErr = String(res.error || 'unknown').replace(/\s+/g, ' ').slice(0, 140);
               const isCaptcha = /GOOGLE_CAPTCHA_DETECTED|captcha|sorry\/index/i.test(firstErr);
-              if (isCaptcha) {
-                systemChromeFallbackProfiles.add(pid);
-              }
               usedOvr = { mode: 'direct' };
-              usedSysChrome = true;
-              slotTag = isCaptcha ? 'ChromeThật+Direct(CAPTCHA)' : 'ChromeThật+Direct(retry)';
+              usedSysChrome = false;
+              slotTag = isCaptcha ? 'Mạng nhà(CAPTCHA)' : 'Mạng nhà(retry)';
               wasRetried = true;
               appendPumpLog(
                 `[R${tgState.round}] #${pid} (${spec.baseTag}) ESCALATE -> ${slotTag} after ${Math.round(res.elapsedMs / 1000)}s | err=${firstErr}`,
@@ -750,9 +744,9 @@ async function runTrafficLoopFromTelegram(
                   windowMode: 'hidden',
                   closeAfter: true,
                   networkOverride: usedOvr,
-                  useSystemChrome: true,
+                  useSystemChrome: false,
                   params: {
-                    organicChance: isCaptcha ? 0.25 : organicChance,
+                    organicChance: isCaptcha ? 0.20 : organicChance,
                     directFallbackOnCaptcha: true,
                   },
                 });
