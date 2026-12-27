@@ -504,9 +504,12 @@ async function runTrafficLoopFromTelegram(
       // - If no profile is marked logged_in yet, prioritize Omni + Gmail 1 accounts (59 warm accounts) on the 5 Proxies!
       const liveIdsInRound = (() => {
         const logged = roundProfileIds.filter((id) => allProfilesMap.get(id)?.login_status === 'logged_in');
-        if (logged.length > 0) return logged;
-        // Fallback when cookies need re-login: still keep warm Omni + Gmail 1 profiles on the 5 Proxies
-        return roundProfileIds.filter((id) => ['Omni', 'Gmail 1'].includes(allProfilesMap.get(id)?.group_name || ''));
+        if (logged.length >= 10) return logged;
+        // Keep all 5 Proxy workers fully fed with logged-in accounts first + warm Omni/Gmail 1 accounts (59 profiles)
+        const warm = roundProfileIds.filter(
+          (id) => !logged.includes(id) && ['Omni', 'Gmail 1'].includes(allProfilesMap.get(id)?.group_name || ''),
+        );
+        return [...logged, ...warm];
       })();
       const liveSet = new Set(liveIdsInRound);
       const guestIdsInRound = roundProfileIds.filter((id) => !liveSet.has(id));
