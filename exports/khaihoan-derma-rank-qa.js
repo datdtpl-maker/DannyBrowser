@@ -139,6 +139,14 @@ let CURRENT_DEVICE = {
   isMobile: false,
 };
 
+const DESKTOP_PRESETS = [
+  { name: 'Desktop FHD', width: 1920, height: 1080 },
+  { name: 'Desktop HD+', width: 1600, height: 900 },
+  { name: 'Laptop Win11', width: 1536, height: 864 },
+  { name: 'Laptop 14"', width: 1440, height: 900 },
+  { name: 'Laptop Standard', width: 1366, height: 768 },
+];
+
 const MOBILE_PRESETS = [
   { name: 'iPhone 14', width: 390, height: 844 },
   { name: 'iPhone 15 Pro', width: 393, height: 852 },
@@ -203,8 +211,14 @@ async function closeOtherTabsAndBringToFront() {
 
 async function maximizeBrowserAndSetVietnamese(forceMobile = null) {
   if (!deviceConfigured || forceMobile !== null) {
-    // 60% Mobile / 40% Desktop
-    const isMobile = forceMobile !== null ? forceMobile : (Math.random() < 0.60);
+    // Match real profile OS 1:1 (ZERO fake 390px mobile bars inside Windows Desktop windows -> clean full-width Desktop + 100% UA/Sec-CH-UA consistency!)
+    let profileOs = 'windows';
+    try {
+      const pInfo = await omni?.profile?.info?.();
+      if (pInfo?.os) profileOs = String(pInfo.os).toLowerCase();
+    } catch {}
+    const isGenuineMobileProfile = profileOs === 'android' || profileOs === 'ios';
+    const isMobile = forceMobile !== null ? Boolean(forceMobile) : isGenuineMobileProfile;
     if (isMobile) {
       const preset = MOBILE_PRESETS[Math.floor(Math.random() * MOBILE_PRESETS.length)];
       CURRENT_DEVICE = {
@@ -217,20 +231,20 @@ async function maximizeBrowserAndSetVietnamese(forceMobile = null) {
       try {
         await page.setViewportSize({ width: preset.width, height: preset.height }).catch(() => {});
       } catch {}
-      console.log(`[device] Initialized Mobile Viewport: ${CURRENT_DEVICE.name}`);
+      console.log(`[device] Initialized Genuine Mobile Viewport (${profileOs}): ${CURRENT_DEVICE.name}`);
     } else {
+      const preset = DESKTOP_PRESETS[Math.floor(Math.random() * DESKTOP_PRESETS.length)];
       CURRENT_DEVICE = {
         mode: 'desktop',
-        name: 'Desktop (1920x1080)',
-        width: 1920,
-        height: 1080,
+        name: `${preset.name} (${preset.width}x${preset.height})`,
+        width: preset.width,
+        height: preset.height,
         isMobile: false,
       };
       try {
-        // Keep OS window parked off-screen (no CDP maximize that pops window onto desktop); set logical Desktop viewport only
-        await page.setViewportSize({ width: 1920, height: 1080 }).catch(() => {});
+        await page.setViewportSize({ width: preset.width, height: preset.height }).catch(() => {});
       } catch {}
-      console.log(`[device] Initialized Desktop Viewport (Silent Off-Screen): 1920x1080`);
+      console.log(`[device] Initialized Genuine Desktop Viewport (${profileOs}): ${CURRENT_DEVICE.name}`);
     }
     deviceConfigured = true;
     reportStep('device_init', { mode: CURRENT_DEVICE.mode, name: CURRENT_DEVICE.name });
