@@ -254,24 +254,12 @@ async function tgEditMessage(chatId: number, messageId: number, text: string): P
   });
 }
 
-async function tgSendHtmlReportDocument(chatId: number, fileName: string, htmlContent: string, caption: string): Promise<void> {
-  if (!activeToken) return;
+async function tgSendHtmlReportDocument(_chatId: number, fileName: string, htmlContent: string, _caption: string): Promise<void> {
+  // Save full HTML+CSS round report locally on disk (data/reports/) for audit without cluttering Danny's Telegram chat
   const reportsDir = join(APP_ROOT, 'data', 'reports');
   mkdirSync(reportsDir, { recursive: true });
   const filePath = join(reportsDir, fileName);
   writeFileSync(filePath, htmlContent, 'utf8');
-
-  const form = new FormData();
-  form.append('chat_id', String(chatId));
-  form.append('caption', sanitizeTelegramHtml(caption));
-  form.append('parse_mode', 'HTML');
-  form.append('document', new Blob([htmlContent], { type: 'text/html; charset=utf-8' }), fileName);
-
-  await fetch(`https://api.telegram.org/bot${activeToken}/sendDocument`, {
-    method: 'POST',
-    body: form,
-    signal: AbortSignal.timeout(30000),
-  }).catch(() => {});
 }
 
 type RoundProfileRow = {
