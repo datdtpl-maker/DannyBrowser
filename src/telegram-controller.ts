@@ -227,7 +227,7 @@ function sendMainMenu(chatId: number, header?: string) {
   const text = [
     header || '<b>🖥️ DANNYBROWSER STUDIO v2.6 — GSC-SAFE OMNI 30 LIVE</b>',
     `━━━━━━━━━━━━━━━━━━━━`,
-    `<blockquote>• 🟢 <b>Acc Omni Live (37–66):</b> <b>${omniLiveCount}/30</b> • Tổng Gmail Live: <b>${liveCount}</b>\n• 🔒 <b>Nhân trình duyệt:</b> Khóa cứng <b>Chromium ${escHtml(activeVer)}</b> (Cửa sổ thật <code>headless: false</code>, 0 Chrome máy)\n• 🌐 <b>Proxy 4G sẵn sàng:</b> <b>${proxyCount} XXProxy độc lập</b> • Đang mở: <b>${runCount}</b>\n• 🎯 <b>Chính sách GSC:</b> Chỉ chạy Acc Google Live (<b>88%</b> Organic SERP), <b>KHÔNG</b> trộn profile trắng\n• 🔗 Web UI: <code>http://127.0.0.1:45454</code></blockquote>`,
+    `<blockquote>• 🟢 <b>Acc Omni Live (37–66):</b> <b>${omniLiveCount}/30</b> • Tổng Gmail Live: <b>${liveCount}</b>\n• 🔒 <b>Nhân trình duyệt:</b> Khóa cứng <b>Chromium ${escHtml(activeVer)}</b> (Cửa sổ thật <code>headless: false</code>, 0 Chrome máy)\n• 🌐 <b>Proxy 4G sẵn sàng:</b> <b>${proxyCount} XXProxy độc lập</b> • Đang mở: <b>${runCount}</b>\n• 🎯 <b>Tỷ lệ SEO:</b> Acc Live chạy <b>90% SERP / 10% Direct</b> • Out cookie hoặc dính CAPTCHA tự chuyển <b>Backup Direct</b>\n• 🔗 Web UI: <code>http://127.0.0.1:45454</code></blockquote>`,
   ].join('\n');
   return tgSendHtml(chatId, text, { reply_markup: MAIN_KEYBOARD });
 }
@@ -464,16 +464,13 @@ async function runTrafficLoopFromTelegram(
       await syncXxProxiesIntoDb().catch(() => {});
 
       const allProfsNow = listProfiles();
+      const profById = new Map(allProfsNow.map((p) => [p.id, p]));
       const roundProfileIds =
         poolMode === 'omni_30'
-          ? (() => {
-              // STRICT: ONLY the exact 30 logged-in Omni profiles (IDs 37..66) — ZERO blank profiles ever mixed in!
-              const omniLive = allProfsNow
-                .filter((p) => p.id >= 37 && p.id <= 66 && p.login_status === 'logged_in')
-                .map((p) => p.id)
-                .sort((a, b) => a - b);
-              return omniLive;
-            })()
+          ? allProfsNow
+              .filter((p) => p.id >= 37 && p.id <= 66)
+              .map((p) => p.id)
+              .sort((a, b) => a - b)
           : poolMode === 'live_only'
           ? allProfsNow
               .filter((p) => p.login_status === 'logged_in')
@@ -616,57 +613,84 @@ async function runTrafficLoopFromTelegram(
           void updateLiveProgressCard(activeRunning.size === effectiveThreads);
 
           const usedOvr: NetworkOverride = spec.netOvr;
-          let slotTag = spec.baseTag;
+          const profRow = profById.get(pid);
+          const isProfileLive = profRow?.login_status === 'logged_in';
+          let slotTag = isProfileLive ? spec.baseTag : `Backup-Direct(OutCookie)`;
           let wasRetried = false;
 
           let res: Awaited<ReturnType<typeof runCodexScriptOnDannyProfile>>;
           try {
-            res = await runCodexScriptOnDannyProfile({
-              scriptFile: 'khaihoan-derma-rank-qa.js',
-              profileId: pid,
-              windowMode: 'tile',
-              closeAfter: true,
-              networkOverride: usedOvr,
-              useSystemChrome: false,
-              params: {
-                organicChance: 0.88,
-                directFallbackOnCaptcha: false,
-              },
-            });
+            if (!isProfileLive) {
+              // Out-cookie backup lane: skip Google Search completely (0% CAPTCHA) & pump clean Pure Direct on Derma/Pharma
+              appendPumpLog(`[R${tgState.round}] #${pid} (${slotTag}) cookie out -> running Pure Direct backup`);
+              res = await runCodexScriptOnDannyProfile({
+                scriptFile: 'khaihoan-derma-rank-qa.js',
+                profileId: pid,
+                windowMode: 'tile',
+                closeAfter: true,
+                networkOverride: usedOvr,
+                useSystemChrome: false,
+                params: {
+                  organicChance: 0,
+                  forcePureDirect: true,
+                  directFallbackOnCaptcha: true,
+                },
+              });
+            } else {
+              // Live Gmail lane: 90% Google Organic SERP + 10% Direct
+              res = await runCodexScriptOnDannyProfile({
+                scriptFile: 'khaihoan-derma-rank-qa.js',
+                profileId: pid,
+                windowMode: 'tile',
+                closeAfter: true,
+                networkOverride: usedOvr,
+                useSystemChrome: false,
+                params: {
+                  organicChance: 0.90,
+                  directFallbackOnCaptcha: false,
+                },
+              });
 
-            // Clean 1x retry on the SAME locked standalone Chromium, switching to a DIFFERENT proxy slot on CAPTCHA so a dirty 4G IP never fails twice!
-            if (!res.ok && !tgState.abortRequested) {
-              const firstErr = String(res.error || 'unknown').replace(/\s+/g, ' ').slice(0, 140);
-              const isCaptcha = /GOOGLE_CAPTCHA_DETECTED|captcha|sorry\/index/i.test(firstErr);
-              const altProxy =
-                isCaptcha && proxyPool.length > 1
-                  ? proxyPool[(wIdx + 1) % proxyPool.length]
-                  : null;
-              const retryOvr: NetworkOverride = altProxy
-                ? { mode: 'proxy', proxyId: altProxy.id }
-                : usedOvr;
-              slotTag = altProxy ? `Proxy#${altProxy.id}(${altProxy.port})(retry)` : `${spec.baseTag}(retry)`;
-              wasRetried = true;
-              appendPumpLog(
-                `[R${tgState.round}] #${pid} (${spec.baseTag}) RETRY -> ${slotTag} (same locked Chromium) after ${Math.round(res.elapsedMs / 1000)}s | err=${firstErr}`,
-              );
-              await new Promise((r) => setTimeout(r, 5000));
-              if (!tgState.abortRequested) {
-                await waitForSafeFreeRam();
-              }
-              if (!tgState.abortRequested) {
-                res = await runCodexScriptOnDannyProfile({
-                  scriptFile: 'khaihoan-derma-rank-qa.js',
-                  profileId: pid,
-                  windowMode: 'tile',
-                  closeAfter: true,
-                  networkOverride: retryOvr,
-                  useSystemChrome: false,
-                  params: {
-                    organicChance: 0.88,
-                    directFallbackOnCaptcha: false,
-                  },
-                });
+              // Backup lane on CAPTCHA / transient failure: switch to an alternate 4G proxy slot on the SAME locked Chromium
+              // with directFallbackOnCaptcha=true -> retries 90% SERP first, and if Google still blocks with CAPTCHA,
+              // automatically switches to clean Pure Direct on Derma/Pharma (0 wasted sessions, 0 CAPTCHA bypass!).
+              if (!res.ok && !tgState.abortRequested) {
+                const firstErr = String(res.error || 'unknown').replace(/\s+/g, ' ').slice(0, 140);
+                const isCaptcha = /GOOGLE_CAPTCHA_DETECTED|captcha|sorry\/index/i.test(firstErr);
+                const altProxy =
+                  isCaptcha && proxyPool.length > 1
+                    ? proxyPool[(wIdx + 1) % proxyPool.length]
+                    : null;
+                const retryOvr: NetworkOverride = altProxy
+                  ? { mode: 'proxy', proxyId: altProxy.id }
+                  : usedOvr;
+                slotTag = isCaptcha
+                  ? altProxy
+                    ? `Proxy#${altProxy.id}(${altProxy.port})(BackupDirect)`
+                    : `${spec.baseTag}(BackupDirect)`
+                  : `${spec.baseTag}(retry)`;
+                wasRetried = true;
+                appendPumpLog(
+                  `[R${tgState.round}] #${pid} (${spec.baseTag}) RETRY -> ${slotTag} (same locked Chromium, Direct backup on CAPTCHA) after ${Math.round(res.elapsedMs / 1000)}s | err=${firstErr}`,
+                );
+                await new Promise((r) => setTimeout(r, 5000));
+                if (!tgState.abortRequested) {
+                  await waitForSafeFreeRam();
+                }
+                if (!tgState.abortRequested) {
+                  res = await runCodexScriptOnDannyProfile({
+                    scriptFile: 'khaihoan-derma-rank-qa.js',
+                    profileId: pid,
+                    windowMode: 'tile',
+                    closeAfter: true,
+                    networkOverride: retryOvr,
+                    useSystemChrome: false,
+                    params: {
+                      organicChance: 0.90,
+                      directFallbackOnCaptcha: true,
+                    },
+                  });
+                }
               }
             }
           } finally {

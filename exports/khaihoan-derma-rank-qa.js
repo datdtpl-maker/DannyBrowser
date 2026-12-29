@@ -4291,7 +4291,7 @@ async function pumpSiteTraffic(siteType, siteConfig) {
 
   // Traffic Channel Blending (Unified Commercial Search Focus on BOTH sites):
   // Supports per-profile organicChance (e.g. 0.82 for Live Google accounts, 0.40 for fresh/blank profiles) and forcePureDirect
-  const organicChance = typeof siteConfig.organicChance === 'number' ? siteConfig.organicChance : 0.88;
+  const organicChance = typeof siteConfig.organicChance === 'number' ? siteConfig.organicChance : 0.90;
   const channelRoll = Math.random();
   const trafficChannel = siteConfig.forcePureDirect
     ? 'direct_brand'
@@ -4626,8 +4626,9 @@ async function main() {
     siteQaMinSeconds: Number(param('siteQaMinSeconds') || DEFAULTS.siteQaMinSeconds),
     siteQaMaxSeconds: Number(param('siteQaMaxSeconds') || DEFAULTS.siteQaMaxSeconds),
     exportPath: String(param('exportPath') || DEFAULTS.exportPath),
-    organicChance: param('organicChance') !== undefined ? Number(param('organicChance')) : 0.82,
+    organicChance: param('organicChance') !== undefined ? Number(param('organicChance')) : 0.90,
     directFallbackOnCaptcha: Boolean(param('directFallbackOnCaptcha') || false),
+    forcePureDirect: Boolean(param('forcePureDirect') || false),
   };
 
   // Phase 1: Đọc báo Warmup khởi động profile (isolated - lỗi đọc báo không bao giờ được làm hỏng Derma/Pharma)
