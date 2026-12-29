@@ -42,6 +42,7 @@ export type ActiveBrowserSession = {
   fingerprint: FingerprintConfig;
   startedAt: string;
   cookieSyncTimer?: NodeJS.Timeout;
+  lastActivePage?: Page;
 };
 
 const activeSessions = new Map<number, ActiveBrowserSession>();
@@ -717,6 +718,8 @@ export async function openProfile(
       const scheduleAuthCookieSync = (p: Page) => {
         p.on('framenavigated', (frame) => {
           if (frame !== p.mainFrame()) return;
+          const activeSess = activeSessions.get(profile.id);
+          if (activeSess) activeSess.lastActivePage = p;
           const u = frame.url();
           // Instant detection when manual login hits Google phone verification, device prompt, passkey, or bad account
           if (/accounts\.google\.com\/.*(challenge\/iap|challenge\/ipp|idvreenable|speedbump\/idv)/i.test(u)) {
@@ -775,6 +778,8 @@ export async function openProfile(
 
       // Automatically apply CDP overrides & live cookie auto-save to every new tab opened manually or by scripts
       context.on('page', (newPage) => {
+        const activeSess = activeSessions.get(profile.id);
+        if (activeSess) activeSess.lastActivePage = newPage;
         void applyCdpOverrides(newPage, fp, mode);
         scheduleAuthCookieSync(newPage);
       });
@@ -948,7 +953,52 @@ export function getActivePage(profileId: number): Page | null {
   const s = getSession(profileId);
   if (!s) return null;
   const pages = s.context.pages().filter((p) => !p.isClosed());
+  if (s.lastActivePage && !s.lastActivePage.isClosed() && pages.includes(s.lastActivePage)) {
+    return s.lastActivePage;
+  }
   return pages[pages.length - 1] || s.page;
+}
+
+/**
+ * Resolves the ACTUAL currently visible/focused foreground tab of a running profile
+ * so Live Monitor NEVER gets stuck showing an inactive background tab!
+ */
+export async function getForegroundPage(profileId: number): Promise<{ page: Page; tabIndex: number; tabCount: number } | null> {
+  const s = getSession(profileId);
+  if (!s) return null;
+  const pages = s.context.pages().filter((p) => !p.isClosed());
+  if (pages.length === 0) return null;
+  if (pages.length === 1) return { page: pages[0], tabIndex: 0, tabCount: 1 };
+
+  const probes = await Promise.all(
+    pages.map(async (p, idx) => {
+      try {
+        const st = await Promise.race([
+          p.evaluate(() => ({
+            visible: document.visibilityState === 'visible',
+            focused: document.hasFocus(),
+            url: location.href,
+          })),
+          new Promise<{ visible: boolean; focused: boolean; url: string }>((r) =>
+            setTimeout(() => r({ visible: false, focused: false, url: p.url() }), 450),
+          ),
+        ]);
+        return { p, idx, ...st };
+      } catch {
+        return { p, idx, visible: false, focused: false, url: '' };
+      }
+    }),
+  );
+
+  // Priority: focused+visible > visible (non-blank) > any visible > lastActivePage > newest tab
+  const pick =
+    probes.find((x) => x.focused && x.visible) ||
+    probes.find((x) => x.visible && x.url && x.url !== 'about:blank') ||
+    probes.find((x) => x.visible) ||
+    probes.find((x) => s.lastActivePage && x.p === s.lastActivePage) ||
+    probes[probes.length - 1];
+
+  return pick ? { page: pick.p, tabIndex: pick.idx, tabCount: pages.length } : null;
 }
 
 export function listRunningSessions() {

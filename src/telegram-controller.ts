@@ -5,6 +5,7 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { APP_ROOT, getSetting, listProfiles, listProxies, setSetting } from './db.js';
 import { closeAllProfiles, listRunningSessions, syncXxProxiesIntoDb, type NetworkOverride } from './browser-manager.js';
+import { clearStaleRankOutputFiles } from './live-monitor.js';
 import { migrateAllFromOmnilogin } from './omni-migrator.js';
 import { runCodexScriptOnDannyProfile } from './omni-compat-shim.js';
 import { scanUnreviewedNewArrivals } from './codex-sync/scan-new-arrivals.js';
@@ -454,6 +455,10 @@ async function runTrafficLoopFromTelegram(
   tgState.abortRequested = false;
   tgState.round = 0;
   lastProgressAtMs = Date.now();
+  // Reset per-run Live Monitor stats & overwrite stale output JSONs from older runs cleanly
+  const runStartMs = Date.now();
+  setSetting('pump_session_started_at_ms', String(runStartMs));
+  clearStaleRankOutputFiles(0);
   if (poolMode === 'omni_30' || poolMode === 'live_only') {
     setSetting('auto_heal_last_pump', JSON.stringify({ poolMode, threads, updatedAt: new Date().toISOString() }));
   }
