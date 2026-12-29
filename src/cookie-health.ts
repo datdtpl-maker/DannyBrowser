@@ -157,8 +157,13 @@ export async function checkProfileCookieLiveHttp(
       const activeMajor = String(getSetting('active_chrome_version', '159.0.8154.112')).match(/^(\d+)/)?.[1] || '159';
       const ua = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${activeMajor}.0.0.0 Safari/537.36`;
 
-      // Verify BOTH Google Search (www.google.com SignOutOptions) and ListAccounts so half-expired Search sessions
-      // (where ListAccounts is cached but www.google.com treats user as guest -> CAPTCHA!) are caught accurately.
+      // Verify live session via www.google.com SignOutOptions OR authoritative ListAccounts (authenticated=1, signedOut=0) + active SIDCC
+      const hasSidcc = cookies.some(
+        (c) =>
+          String(c?.domain || '').includes('google.com') &&
+          (c.name === 'SIDCC' || c.name === '__Secure-1PSIDCC' || c.name === '__Secure-3PSIDCC') &&
+          (!(typeof c.expires === 'number' && c.expires > 0) || c.expires > Math.floor(Date.now() / 1000)),
+      );
       const res = await fetch('https://www.google.com/', {
         method: 'GET',
         headers: {
@@ -177,8 +182,8 @@ export async function checkProfileCookieLiveHttp(
         status = 'logged_in';
         const m = html.match(/[a-zA-Z0-9._%+-]+@gmail\.com/i);
         if (m && !detectedEmail) detectedEmail = m[0].toLowerCase();
-      } else {
-        // Not signed into www.google.com Search -> mark need_login even if ListAccounts still lists an old account
+      } else if (hasSidcc) {
+        // Newer One-Google-Bar layouts load SignOutOptions lazily via ListAccounts while rendering avatar via lh3.googleusercontent.com
         status = fallbackUnauthed;
         try {
           const accHeader = buildCookieHeader(cookies, 'accounts.google.com').header || header;
@@ -189,9 +194,15 @@ export async function checkProfileCookieLiveHttp(
           });
           const parsed = JSON.parse(await listRes.text());
           const accounts = Array.isArray(parsed?.[1]) ? parsed[1] : [];
-          const accEmail = String(accounts?.[0]?.[3] || '').trim().toLowerCase();
-          if (accEmail && !detectedEmail) detectedEmail = accEmail;
+          const liveAcc = accounts.find((a: any) => Array.isArray(a) && a[5] === 1 && a[6] === 1 && a[7] === 0);
+          if (liveAcc) {
+            status = 'logged_in';
+            const accEmail = String(liveAcc[3] || '').trim().toLowerCase();
+            if (accEmail && !detectedEmail) detectedEmail = accEmail;
+          }
         } catch {}
+      } else {
+        status = fallbackUnauthed;
       }
     } catch (err: any) {
       errorMsg = err?.message || String(err);

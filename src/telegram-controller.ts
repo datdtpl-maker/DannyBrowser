@@ -646,13 +646,21 @@ async function runTrafficLoopFromTelegram(
               },
             });
 
-            // Clean 1x retry on the SAME locked standalone Chromium + dedicated proxy (auto-rotates IP after cooldown)
+            // Clean 1x retry on the SAME locked standalone Chromium, switching to a DIFFERENT proxy slot on CAPTCHA so a dirty 4G IP never fails twice!
             if (!res.ok && !tgState.abortRequested) {
               const firstErr = String(res.error || 'unknown').replace(/\s+/g, ' ').slice(0, 140);
-              slotTag = `${spec.baseTag}(retry)`;
+              const isCaptcha = /GOOGLE_CAPTCHA_DETECTED|captcha|sorry\/index/i.test(firstErr);
+              const altProxy =
+                isCaptcha && proxyPool.length > 1
+                  ? proxyPool[(wIdx + 1) % proxyPool.length]
+                  : null;
+              const retryOvr: NetworkOverride = altProxy
+                ? { mode: 'proxy', proxyId: altProxy.id }
+                : usedOvr;
+              slotTag = altProxy ? `Proxy#${altProxy.id}(${altProxy.port})(retry)` : `${spec.baseTag}(retry)`;
               wasRetried = true;
               appendPumpLog(
-                `[R${tgState.round}] #${pid} (${spec.baseTag}) RETRY same locked Chromium after ${Math.round(res.elapsedMs / 1000)}s | err=${firstErr}`,
+                `[R${tgState.round}] #${pid} (${spec.baseTag}) RETRY -> ${slotTag} (same locked Chromium) after ${Math.round(res.elapsedMs / 1000)}s | err=${firstErr}`,
               );
               await new Promise((r) => setTimeout(r, 5000));
               if (!tgState.abortRequested) {
@@ -664,7 +672,7 @@ async function runTrafficLoopFromTelegram(
                   profileId: pid,
                   windowMode: 'tile',
                   closeAfter: true,
-                  networkOverride: usedOvr,
+                  networkOverride: retryOvr,
                   useSystemChrome: false,
                   params: {
                     organicChance: 0.88,
