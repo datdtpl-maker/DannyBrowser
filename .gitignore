@@ -32,6 +32,9 @@ release/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.sqlite.bak*
+*.disabled
+*.old.exe
 
 # OS files
 .DS_Store

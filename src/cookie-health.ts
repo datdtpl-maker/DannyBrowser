@@ -156,26 +156,54 @@ export async function checkProfileCookieLiveHttp(
     try {
       const activeMajor = String(getSetting('active_chrome_version', '159.0.8154.112')).match(/^(\d+)/)?.[1] || '159';
       const ua = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${activeMajor}.0.0.0 Safari/537.36`;
-      const res = await fetch('https://www.google.com/', {
-        method: 'GET',
+
+      // Primary check: Google's authoritative ListAccounts JSON endpoint (100% accurate, zero HTML layout flake)
+      const accHeader = buildCookieHeader(cookies, 'accounts.google.com').header || header;
+      const listRes = await fetch('https://accounts.google.com/ListAccounts?gpsia=1&source=ogb&mo=1&origin=https://www.google.com', {
+        method: 'POST',
         headers: {
-          Cookie: header,
+          Cookie: accHeader,
           'User-Agent': ua,
-          Accept: 'text/html,application/xhtml+xml',
           'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
         },
         signal: AbortSignal.timeout(10000),
       });
-      const html = await res.text();
-      if (res.status === 429 || res.url.includes('/sorry/')) {
-        errorMsg = `HTTP ${res.status} rate-limited`;
-        status = previousStatus === 'logged_in' ? 'logged_in' : fallbackUnauthed;
-      } else if (html.includes('SignOutOptions')) {
-        status = 'logged_in';
-        const m = html.match(/[a-zA-Z0-9._%+-]+@gmail\.com/i);
-        if (m && !detectedEmail) detectedEmail = m[0].toLowerCase();
-      } else {
-        status = fallbackUnauthed;
+      const listText = await listRes.text();
+      let verifiedByListAccounts = false;
+      try {
+        const parsed = JSON.parse(listText);
+        const accounts = Array.isArray(parsed?.[1]) ? parsed[1] : [];
+        const liveAcc = accounts.find((a: any) => Array.isArray(a) && a[5] === 1 && a[6] === 1 && a[7] === 0);
+        if (liveAcc) {
+          status = 'logged_in';
+          verifiedByListAccounts = true;
+          const accEmail = String(liveAcc[3] || '').trim().toLowerCase();
+          if (accEmail && !detectedEmail) detectedEmail = accEmail;
+        }
+      } catch {}
+
+      if (!verifiedByListAccounts) {
+        const res = await fetch('https://www.google.com/', {
+          method: 'GET',
+          headers: {
+            Cookie: header,
+            'User-Agent': ua,
+            Accept: 'text/html,application/xhtml+xml',
+            'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8',
+          },
+          signal: AbortSignal.timeout(10000),
+        });
+        const html = await res.text();
+        if (res.status === 429 || res.url.includes('/sorry/')) {
+          errorMsg = `HTTP ${res.status} rate-limited`;
+          status = previousStatus === 'logged_in' ? 'logged_in' : fallbackUnauthed;
+        } else if (html.includes('SignOutOptions')) {
+          status = 'logged_in';
+          const m = html.match(/[a-zA-Z0-9._%+-]+@gmail\.com/i);
+          if (m && !detectedEmail) detectedEmail = m[0].toLowerCase();
+        } else {
+          status = fallbackUnauthed;
+        }
       }
     } catch (err: any) {
       errorMsg = err?.message || String(err);

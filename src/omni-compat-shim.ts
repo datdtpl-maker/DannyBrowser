@@ -94,11 +94,11 @@ export async function runCodexScriptOnDannyProfile(input: {
   let opened = false;
   try {
     const session = await openProfile(profile.id, {
-      windowMode: input.windowMode || 'hidden',
+      windowMode: input.windowMode && input.windowMode !== 'hidden' ? input.windowMode : 'tile',
       skipStartupUrl: true,
       networkOverride: input.networkOverride,
-      // Always keep consistent DannyBrowser non-headless Chromium 159 binary so v10 cookies & Google SIDCC sessions NEVER break!
-      useSystemChrome: Boolean(input.useSystemChrome),
+      // STRICT LOCK: Always run on DannyBrowser's single standalone anti-detect Chromium (real visible window, ZERO System Chrome v20!)
+      useSystemChrome: false,
     });
     opened = true;
 

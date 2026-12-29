@@ -1,7 +1,7 @@
 const DEFAULTS = {
   newsKeywordFilePath: 'C:\\Users\\Admin\\Desktop\\key_derma\\keybao.txt',
-  newsReadMinSeconds: 40,
-  newsReadMaxSeconds: 75,
+  newsReadMinSeconds: 25,
+  newsReadMaxSeconds: 45,
   keywordFilePath: 'C:\\Users\\Admin\\Desktop\\key_derma\\keyderma.txt',
   pharmaKeywordFilePath: 'C:\\Users\\Admin\\Desktop\\key_derma\\keypharma.txt',
   pharmaArticlesPoolPath: 'C:\\Users\\Admin\\Desktop\\key_derma\\pharma-articles.json',
@@ -19,8 +19,8 @@ const DEFAULTS = {
   targetBaseUrl: 'https://khaihoanderma.com/',
   pharmaTargetDomain: 'khaihoanpharma.com',
   pharmaTargetBaseUrl: 'https://khaihoanpharma.com/',
-  siteQaMinSeconds: 240,
-  siteQaMaxSeconds: 390,
+  siteQaMinSeconds: 160,
+  siteQaMaxSeconds: 240,
   exportPath: 'C:\\Users\\Admin\\Desktop\\key_derma\\khaihoan-derma-rank-qa-output.json',
 };
 
@@ -149,11 +149,19 @@ const MOBILE_PRESETS = [
 let deviceConfigured = false;
 
 async function safeMouseWheel(deltaX, deltaY) {
+  const factor = CURRENT_DEVICE.isMobile ? 0.65 : 1.0;
+  const dx = Math.round(deltaX * factor);
+  const dy = Math.round(deltaY * factor);
   try {
-    const factor = CURRENT_DEVICE.isMobile ? 0.65 : 1.0;
-    await page.mouse.wheel(deltaX * factor, deltaY * factor);
-  } catch (error) {
-    console.log('[mouse] wheel error:', error.message || String(error));
+    await Promise.race([
+      page.mouse.wheel(dx, dy),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('wheel-fast-timeout')), 2500)),
+    ]);
+  } catch {
+    // Smooth native JS scroll fallback so multi-thread Chrome never stalls on CDP mouse.wheel
+    await page.evaluate(({ x, y }) => {
+      try { window.scrollBy({ left: x, top: y, behavior: 'smooth' }); } catch { window.scrollBy(x, y); }
+    }, { x: dx, y: dy }).catch(() => {});
   }
 }
 
@@ -4269,7 +4277,7 @@ async function pumpSiteTraffic(siteType, siteConfig) {
 
   // Traffic Channel Blending (Unified Commercial Search Focus on BOTH sites):
   // Supports per-profile organicChance (e.g. 0.82 for Live Google accounts, 0.40 for fresh/blank profiles) and forcePureDirect
-  const organicChance = typeof siteConfig.organicChance === 'number' ? siteConfig.organicChance : 0.82;
+  const organicChance = typeof siteConfig.organicChance === 'number' ? siteConfig.organicChance : 0.88;
   const channelRoll = Math.random();
   const trafficChannel = siteConfig.forcePureDirect
     ? 'direct_brand'

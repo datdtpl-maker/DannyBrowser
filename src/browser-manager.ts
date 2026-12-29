@@ -8,9 +8,12 @@ import { chromium, type Browser, type BrowserContext, type Page } from 'playwrig
 import {
   APP_ROOT,
   PROFILES_DATA_DIR,
+  getDb,
   getProfile,
   getProxy,
   getSetting,
+  listProxies,
+  setSetting,
   updateProfile,
   type ProfileRow,
   type ProxyRow,
@@ -76,6 +79,71 @@ function testTcpReachable(host: string, port: number, timeoutMs = 4500): Promise
     sock.once('timeout', () => done(false));
     sock.once('error', () => done(false));
   });
+}
+
+/**
+ * Syncs ALL active proxies from Danny's XXProxy API directly into DannyBrowser SQLite (`proxies` table)
+ * so every paid XXProxy slot (e.g. 7/7 4G proxies) is automatically available without manual entry.
+ */
+export async function syncXxProxiesIntoDb(): Promise<{ synced: number; total: number }> {
+  const apiKey = getSetting('xxproxy_api_key', '').trim() || readEnvKeyFallback('XXPROXY_API_KEY');
+  if (!apiKey) return { synced: 0, total: listProxies().length };
+  try {
+    const res = await fetch('https://app.xxproxy.com/api/public/proxies', {
+      headers: { 'x-api-key': apiKey },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) return { synced: 0, total: listProxies().length };
+    const data = (await res.json()) as {
+      success?: boolean;
+      proxies?: Array<XxProxyApiItem & { status?: string; name?: string }>;
+    };
+    if (!data.success || !Array.isArray(data.proxies)) return { synced: 0, total: listProxies().length };
+
+    const activeItems = data.proxies
+      .filter((it) => {
+        const st = String(it.status || '').toLowerCase();
+        return !st || st === 'active' || st === 'running' || st === 'online';
+      })
+      .sort((a, b) => a.id - b.id);
+
+    xxProxyCache = { fetchedAt: Date.now(), items: activeItems };
+    const db = getDb();
+    const existing = listProxies();
+    const byHostPort = new Map(existing.map((p) => [`${p.host.toLowerCase()}:${p.port}`, p]));
+    const now = new Date().toISOString();
+    let synced = 0;
+
+    for (const item of activeItems) {
+      const ep = String(item.httpProxy || item.socksProxy || '').trim();
+      const proto: 'http' | 'socks5' = item.httpProxy ? 'http' : 'socks5';
+      const parts = ep.split(':');
+      if (parts.length < 4) continue;
+      const host = parts[0];
+      const port = Number(parts[1]);
+      const username = parts[2];
+      const password = parts.slice(3).join(':');
+      if (!host || !port) continue;
+
+      const key = `${host.toLowerCase()}:${port}`;
+      const match = byHostPort.get(key);
+      const label = `XXProxy-${item.id}`;
+      if (match) {
+        db.prepare(
+          `UPDATE proxies SET name = ?, protocol = ?, username = ?, password = ?, status = 'alive', last_ip = ?, last_checked_at = ? WHERE id = ?`,
+        ).run(label, proto, username, password, String(item.ip || match.last_ip || ''), now, match.id);
+      } else {
+        db.prepare(
+          `INSERT INTO proxies (name, protocol, host, port, username, password, change_ip_url, status, last_ip, country, latency_ms, last_checked_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, '', 'alive', ?, 'VN', 0, ?, ?)`,
+        ).run(label, proto, host, port, username, password, String(item.ip || ''), now, now);
+      }
+      synced++;
+    }
+    return { synced, total: listProxies().length };
+  } catch {
+    return { synced: 0, total: listProxies().length };
+  }
 }
 
 async function resolveProxyWithXxRotateAndFallback(proxy: ProxyRow): Promise<ProxyRow | null> {
@@ -500,23 +568,31 @@ export async function openProfile(
     const profile = getProfile(profileId);
     if (!profile) throw new Error(`Không tìm thấy Profile ID ${profileId}`);
 
-    const bundledAntiDetect = join(APP_ROOT, 'browser', 'chromium-141', 'Chrome-bin', 'chrome.exe');
-    const systemChromeCandidates = [
-      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-      join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    const browserDir = join(APP_ROOT, 'browser');
+    const standaloneCandidates = [
+      join(browserDir, 'chromium-159', 'ungoogled-chromium_159.0.8154.112-1.1_windows_x64', 'chrome.exe'),
+      join(browserDir, 'chromium-141', 'Chrome-bin', 'chrome.exe'),
     ];
-    const systemChromePath = systemChromeCandidates.find((p) => p && existsSync(p)) || '';
-    const defaultBrowserPath = existsSync(bundledAntiDetect)
-      ? bundledAntiDetect
-      : systemChromePath || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-    const chromePath =
-      options?.useSystemChrome && systemChromePath
-        ? systemChromePath
-        : getSetting('chrome_path', defaultBrowserPath);
-    if (!existsSync(chromePath)) {
-      throw new Error(`Không tìm thấy trình duyệt tại "${chromePath}". Hãy cập nhật đường dẫn trình duyệt trong Cài đặt.`);
+    const configuredPath = getSetting('chrome_path', '').trim();
+    const isConfiguredStandalone =
+      configuredPath &&
+      configuredPath.toLowerCase().startsWith(browserDir.toLowerCase()) &&
+      existsSync(configuredPath);
+
+    // STRICT ENGINE LOCK (GSC & Cookie Integrity):
+    // ALWAYS use DannyBrowser's single locked standalone anti-detect Chromium kernel (v10 DPAPI).
+    // NEVER switch or fall back to System Google Chrome (v20 App-Bound Encryption), which revokes Google SIDCC sessions!
+    const lockedStandalonePath =
+      (isConfiguredStandalone ? configuredPath : '') ||
+      standaloneCandidates.find((p) => existsSync(p)) ||
+      '';
+    if (!lockedStandalonePath) {
+      throw new Error(`Không tìm thấy nhân Chromium độc lập của DannyBrowser trong "${browserDir}". Hãy cài nhân trong mục Nhân & Vân Tay.`);
     }
+    if (!isConfiguredStandalone) {
+      setSetting('chrome_path', lockedStandalonePath);
+    }
+    const chromePath = lockedStandalonePath;
 
     const fp = parseProfileFingerprint(profile);
     // Always keep runtime fingerprint chromeMajor & UA aligned with the currently active Chromium kernel
@@ -561,10 +637,10 @@ export async function openProfile(
     }
 
     const cdpPort = await getFreePort();
-    const mode = options?.windowMode || getSetting('window_mode', 'tile');
+    // Always launch real visible on-screen windows (headless: false, NEVER off-screen -3200,-3200 or --headless=new)
+    const requestedMode = options?.windowMode || getSetting('window_mode', 'tile');
+    const mode = requestedMode === 'hidden' ? 'tile' : requestedMode;
     const rect = computeWindowRect(activeSessions.size, mode, fp);
-
-    const isHidden = mode === 'hidden';
     const disabledFeatures = 'FlashDeprecationWarning,EnablePasswordsAccountStorage,CalculateNativeWinOcclusion,OptimizationHints';
 
     const args = [
@@ -598,19 +674,7 @@ export async function openProfile(
       '--disable-crash-reporter',
       '--noerrdialogs',
       '--mute-audio',
-      ...(isHidden
-        ? [
-            // REAL NON-HEADLESS CHROME (NO --headless=new, NO --in-process-gpu, NO site-isolation tampering!)
-            // Keeps 100% genuine Chromium GPU/Canvas/Sec-CH-UA/Site-Isolation so Google Search Console counts every organic click!
-            // Hidden cleanly off-screen + WS_EX_TOOLWINDOW (0 taskbar icons) with screenX/screenY masked in fingerprint.ts.
-            '--renderer-process-limit=3',
-            '--js-flags=--max-old-space-size=384',
-            '--disk-cache-size=20971520',
-            '--media-cache-size=10485760',
-            '--disable-dev-shm-usage',
-            '--disable-background-media-suspend',
-          ]
-        : ['--disable-background-media-suspend']),
+      '--disable-background-media-suspend',
     ];
 
     if (fp.webrtcMode === 'disable_non_proxied_udp') {
@@ -640,34 +704,10 @@ export async function openProfile(
 
     try {
       const wsEndpoint = await waitForCdpEndpoint(cdpPort, 22000);
-      if (isHidden && proc.pid) {
-        hideChromeWindowFromTaskbar(proc.pid);
-        setTimeout(() => {
-          if (proc.exitCode === null && proc.pid) hideChromeWindowFromTaskbar(proc.pid);
-        }, 2500);
-      }
       const browser = await chromium.connectOverCDP(wsEndpoint);
       const context = browser.contexts()[0] || (await browser.newContext());
       const stealthScript = buildStealthInitScript(fp);
       await context.addInitScript(stealthScript).catch(() => {});
-
-      // In hidden 8-thread pump mode, abort heavy third-party ad/video/warmup-news image bloat
-      // (NEVER touches google.*, gstatic, googleusercontent, GA4/GTM, khaihoanderma.com, or khaihoanpharma.com!) -> cuts Chrome RAM massively!
-      if (isHidden) {
-        const AD_BLOAT_RE = /(googlesyndication\.com|doubleclick\.net|adservice\.google\.|adnxs\.com|criteo\.(com|net)|mgid\.com|taboola\.com|outbrain\.com|pubmatic\.com|rubiconproject\.com|openx\.net|casalemedia\.com|admicro\.vn|eclick\.vn|ants\.vn|yomedia\.vn|smartadserver\.com|amazon-adsystem\.com)/i;
-        const KEEP_MEDIA_RE = /(khaihoan(derma|pharma)\.com|google\.com|google\.com\.vn|gstatic\.com|googleusercontent\.com|googleapis\.com|googletagmanager\.com|google-analytics\.com)/i;
-        await context
-          .route('**/*', (route) => {
-            const url = route.request().url();
-            if (AD_BLOAT_RE.test(url)) return route.abort();
-            const rtype = route.request().resourceType();
-            if ((rtype === 'media' || rtype === 'image' || rtype === 'font') && !KEEP_MEDIA_RE.test(url)) {
-              return route.abort();
-            }
-            return route.continue();
-          })
-          .catch(() => {});
-      }
 
       const page = context.pages()[0] || (await context.newPage());
       await applyCdpOverrides(page, fp, mode);

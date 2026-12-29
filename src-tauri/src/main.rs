@@ -101,7 +101,7 @@ fn main() {
 
             let _tray = TrayIconBuilder::with_id("main-tray")
                 .icon(icon)
-                .tooltip("DannyBrowser Studio v2.0 — Đang chạy ngầm (45454)")
+                .tooltip("DannyBrowser Studio v2.6 — GSC-Safe 30 Omni Live (45454)")
                 .menu(&menu)
                 .on_menu_event(|app_handle, event| match event.id.as_ref() {
                     "show" => {

@@ -1,6 +1,6 @@
-# DannyBrowser Studio
+# DannyBrowser Studio v2.6
 
-Native Windows **Rust (Tauri v2 + WebView2)** & **Node.js v24 (native `node:sqlite`)** Anti-Detect Browser Platform, Proxy Tunnel, Realtime Cookie Monitor, AI Workflow Studio, Telegram Controller, and MCP Server.
+Native Windows **Rust (Tauri v2 + WebView2, MSVC)** & **Node.js v24 (native `node:sqlite`)** Anti-Detect Browser Platform, Proxy Tunnel, Realtime Cookie Monitor, AI Workflow Studio, Telegram Controller, and MCP Server.
 
 ---
 
@@ -20,7 +20,9 @@ Native Windows **Rust (Tauri v2 + WebView2)** & **Node.js v24 (native `node:sqli
 
 - **Unlimited Isolated Profiles & Groups** — Full group CRUD, bulk Gmail import (`email|pass|recovery|2fa`), deterministic per-profile fingerprints (`WebGL`, `Canvas`, `Audio`, `Screen`, `Timezone`, `Locale`, `WebRTC`, Desktop/Mobile).
 - **Kernel & Fingerprint Auto-Updater** — Decoupled from system Google Chrome; checks online Ungoogled-Chromium releases (full 4-part semver), installs into versioned directories without file locks, and synchronizes `chromeMajor`, `User-Agent`, and `Sec-CH-UA` across all profiles automatically.
-- **Zero-Browser Realtime Cookie Health Monitor** — Pure HTTPS session verification (~300 ms/profile, 0 Chrome windows), 5-second live CDP auto-save while open, and granular status classification (`Logged In`, `Need Login`, `Need Phone`, `Device Approval`, `Error / Dead` with exact reason badges).
+- **Locked Standalone Anti-Detect Engine (GSC-Safe)** — Strictly locks all sessions to the standalone `v10`-DPAPI Chromium engine with real visible windows (`headless: false`), genuine native `Sec-CH-UA` Client Hints, and zero System Chrome (`v20` ABE) fallback to guarantee zero Google cookie revocation.
+- **Auto-Synced XXProxy Pool & Live-Account SEO Pump** — Dynamically pulls all active 4G proxies from XXProxy API (1 thread = 1 independent rotating proxy) and strictly restricts Google Organic traffic workflows to verified live Google accounts (`accounts.google.com/ListAccounts`) without mixing blank profiles.
+- **Zero-Browser Realtime Cookie Health Monitor** — Authoritative HTTPS `ListAccounts` session verification (~300 ms/profile, 0 Chrome windows), 5-second live CDP auto-save while open, and granular status classification (`Logged In`, `Need Login`, `Need Phone`, `Device Approval`, `Error / Dead` with exact reason badges).
 - **1-Click Built-In Workflows & Scheduler** — Multi-thread Playwright Code + Visual Steps runner with configurable concurrency (`1–5` threads), batch limits, live SSE console, and interval scheduler.
 - **Extensions Manager & 2FA / TOTP Vault** — Global or per-profile unpacked MV3 extension loading plus native RFC 6238 6-digit TOTP generator.
 - **Non-Destructive Omnilogin Live-Link** — Migrates profiles, groups, proxies, and decrypted cookies (`HostOnly` & `SameSite` preserved) without overwriting live DannyBrowser sessions.

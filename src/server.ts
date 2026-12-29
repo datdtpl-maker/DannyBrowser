@@ -42,6 +42,7 @@ import {
   listRunningSessions,
   openProfile,
   setProfileCookies,
+  syncXxProxiesIntoDb,
 } from './browser-manager.js';
 import { generateFingerprint, type OsType } from './fingerprint.js';
 import { checkProxyLive, rotateProxyIp } from './proxy-tunnel.js';
@@ -709,7 +710,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   if (path === '/api/auto-heal/resume' && method === 'POST') {
     const b = await readJson<{
       resume?: boolean;
-      poolMode?: 'all' | 'live_only';
+      poolMode?: 'omni_30' | 'live_only';
       threads?: number;
       resolutionSummary?: string;
       reportHtml?: string;
@@ -929,8 +930,9 @@ process.on('unhandledRejection', (reason) => {
   logServer(`unhandledRejection: ${String(reason)}`);
 });
 
-// Initialize SQLite + Scheduler + Kernel Auto-Check + Omni Live-Sync + Realtime Cookie Monitor + Silent Telegram Auto-Start
+// Initialize SQLite + XXProxy 7/7 Auto-Sync + Scheduler + Kernel Auto-Check + Omni Live-Sync + Realtime Cookie Monitor + Silent Telegram Auto-Start
 getDb();
+void syncXxProxiesIntoDb().catch(() => {});
 startSchedulerLoop();
 startKernelAutoCheckLoop();
 startOmniLiveSyncLoop();

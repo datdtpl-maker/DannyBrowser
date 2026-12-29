@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import os from 'node:os';
 import { join } from 'node:path';
 import { APP_ROOT, getSetting, listProfiles, listProxies, setSetting } from './db.js';
-import { closeAllProfiles, listRunningSessions, type NetworkOverride } from './browser-manager.js';
+import { closeAllProfiles, listRunningSessions, syncXxProxiesIntoDb, type NetworkOverride } from './browser-manager.js';
 import { migrateAllFromOmnilogin } from './omni-migrator.js';
 import { runCodexScriptOnDannyProfile } from './omni-compat-shim.js';
 import { scanUnreviewedNewArrivals } from './codex-sync/scan-new-arrivals.js';
@@ -39,7 +39,7 @@ type AutoHealAlert = {
   recentErrors: string[];
   pumpLogTail: string[];
   ramFreeGB: number;
-  resumeConfig: { poolMode: 'all' | 'live_only'; threads: number };
+  resumeConfig: { poolMode: 'omni_30' | 'live_only'; threads: number };
 };
 
 function readAutoHealAlert(): AutoHealAlert | null {
@@ -113,10 +113,6 @@ const tgState: TgState = {
 
 let activeToken = '';
 let pollOffset = 0;
-// Remember profiles that hit Google CAPTCHA so they automatically run on Official System Chrome + Home Network
-const systemChromeFallbackProfiles = new Set<number>();
-// Persistent rotating cursor for blank/guest profiles across rounds so all 144 rotate evenly without blocking Proxy Live workers
-let guestRotationCursor = 0;
 
 export function getTelegramStatus() {
   const savedToken = getSetting('telegram_bot_token', '');
@@ -146,11 +142,9 @@ async function tgApi(token: string, method: string, body?: Record<string, unknow
 
 const MAIN_KEYBOARD = {
   inline_keyboard: [
-    [{ text: '🚀 Bơm Toàn Bộ (7 luồng Chrome Thật • 5 Proxy Live + 2 Mạng nhà)', callback_data: 'db_pump_all' }],
-    [
-      { text: '💎 Bơm Core SEO (5 Proxy • Acc Google Live)', callback_data: 'db_pump_live' },
-      { text: '🌱 Warm-up Profile Trắng', callback_data: 'db_warmup_guest' },
-    ],
+    [{ text: '🚀 Bơm 30 Acc Omni Live (7 luồng • 7/7 Proxy 4G)', callback_data: 'db_pump_omni_7' }],
+    [{ text: '⚡ Bơm 30 Acc Omni Live (6 luồng • Mát máy)', callback_data: 'db_pump_omni_6' }],
+    [{ text: '💎 Bơm Toàn Bộ Acc Gmail Live (Chỉ acc đã login)', callback_data: 'db_pump_live' }],
     [
       { text: '⭐ Đánh giá Derma (Mới về • 37)', callback_data: 'db_review_derma' },
       { text: '💊 Đánh giá Pharma (Mới về • 37)', callback_data: 'db_review_pharma' },
@@ -160,7 +154,7 @@ const MAIN_KEYBOARD = {
       { text: '🗺️ Bơm Google Map', callback_data: 'db_map' },
     ],
     [
-      { text: '🔄 Backup 1:1 từ Omnilogin', callback_data: 'db_backup_omni' },
+      { text: '🔄 Sync 30 Profile từ Omnilogin', callback_data: 'db_backup_omni' },
       { text: '📊 Trạng thái', callback_data: 'db_status' },
     ],
     [{ text: '🛑 Dừng toàn bộ luồng', callback_data: 'db_stop' }],
@@ -223,13 +217,16 @@ async function tgSendHtml(
 }
 
 function sendMainMenu(chatId: number, header?: string) {
-  const profCount = listProfiles().length;
-  const liveCount = listProfiles().filter((p) => p.login_status === 'logged_in').length;
+  const allProfs = listProfiles();
+  const omniLiveCount = allProfs.filter((p) => p.id >= 37 && p.id <= 66 && p.login_status === 'logged_in').length;
+  const liveCount = allProfs.filter((p) => p.login_status === 'logged_in').length;
+  const proxyCount = listProxies().filter((p) => p.status === 'alive').length || listProxies().length;
   const runCount = listRunningSessions().length;
+  const activeVer = getSetting('active_chrome_version', '159');
   const text = [
-    header || '<b>🖥️ DANNYBROWSER STUDIO v2.5 — ĐIỀU KHIỂN TELEGRAM</b>',
+    header || '<b>🖥️ DANNYBROWSER STUDIO v2.6 — GSC-SAFE OMNI 30 LIVE</b>',
     `━━━━━━━━━━━━━━━━━━━━`,
-    `<blockquote>• 📦 Tổng Profile: <b>${profCount}</b> (🟢 <b>${liveCount}</b> Live Google • ⚪ <b>${profCount - liveCount}</b> Rỗng/Mới)\n• 🌐 Đang mở: <b>${runCount}</b> trình duyệt • 🛡️ Auto-Heal: <b>ON</b>\n• ⚡ Phân luồng: <b>5 Proxy (Acc Live)</b> + <b>3 Mạng nhà (Rỗng)</b>\n• 🎯 Logic 1:1: Bơm Derma &amp; Pharma + Adaptive DOM v3 + Keyword-Hunter + DeepSeek AI\n• 🔗 Web UI: <code>http://127.0.0.1:45454</code></blockquote>`,
+    `<blockquote>• 🟢 <b>Acc Omni Live (37–66):</b> <b>${omniLiveCount}/30</b> • Tổng Gmail Live: <b>${liveCount}</b>\n• 🔒 <b>Nhân trình duyệt:</b> Khóa cứng <b>Chromium ${escHtml(activeVer)}</b> (Cửa sổ thật <code>headless: false</code>, 0 Chrome máy)\n• 🌐 <b>Proxy 4G sẵn sàng:</b> <b>${proxyCount} XXProxy độc lập</b> • Đang mở: <b>${runCount}</b>\n• 🎯 <b>Chính sách GSC:</b> Chỉ chạy Acc Google Live (<b>88%</b> Organic SERP), <b>KHÔNG</b> trộn profile trắng\n• 🔗 Web UI: <code>http://127.0.0.1:45454</code></blockquote>`,
   ].join('\n');
   return tgSendHtml(chatId, text, { reply_markup: MAIN_KEYBOARD });
 }
@@ -447,7 +444,7 @@ async function runTrafficLoopFromTelegram(
   initialProfileIds: number[],
   threads: number,
   infinite: boolean,
-  poolMode: 'all' | 'live_only' | 'custom' = 'all',
+  poolMode: 'omni_30' | 'live_only' | 'custom' = 'omni_30',
 ) {
   if (tgState.pumpActive) {
     await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '⚠️ Đang có luồng chạy. Bấm 🛑 Dừng trước khi chạy lệnh mới.' });
@@ -457,34 +454,47 @@ async function runTrafficLoopFromTelegram(
   tgState.abortRequested = false;
   tgState.round = 0;
   lastProgressAtMs = Date.now();
-  if (poolMode === 'all' || poolMode === 'live_only') {
+  if (poolMode === 'omni_30' || poolMode === 'live_only') {
     setSetting('auto_heal_last_pump', JSON.stringify({ poolMode, threads, updatedAt: new Date().toISOString() }));
   }
   tgState.pumpLabel =
-    poolMode === 'live_only'
-      ? `Bơm Core SEO Acc Google Live (${threads} luồng)`
-      : infinite
-      ? `Bơm Traffic Web 1:1 (${threads} luồng • Lặp liên tục)`
+    poolMode === 'omni_30'
+      ? `Bơm 30 Acc Omni Live (${threads} luồng • Proxy 4G)`
+      : poolMode === 'live_only'
+      ? `Bơm Toàn Bộ Acc Gmail Live (${threads} luồng)`
       : `Test ${initialProfileIds.length} Profile`;
 
   try {
     do {
       tgState.round++;
+      // Auto-sync all active XXProxies (7/7) before every round
+      await syncXxProxiesIntoDb().catch(() => {});
+
+      const allProfsNow = listProfiles();
       const roundProfileIds =
-        infinite && poolMode === 'live_only'
+        poolMode === 'omni_30'
           ? (() => {
-              const live = listProfiles()
-                .filter((p) => p.login_status === 'logged_in')
+              // STRICT: ONLY the exact 30 logged-in Omni profiles (IDs 37..66) — ZERO blank profiles ever mixed in!
+              const omniLive = allProfsNow
+                .filter((p) => p.id >= 37 && p.id <= 66 && p.login_status === 'logged_in')
                 .map((p) => p.id)
                 .sort((a, b) => a - b);
-              return live.length > 0 ? live : initialProfileIds;
+              return omniLive;
             })()
-          : infinite && poolMode === 'all'
-          ? (() => {
-              const fresh = listProfiles().map((p) => p.id).sort((a, b) => a - b);
-              return fresh.length > 0 ? fresh : initialProfileIds;
-            })()
+          : poolMode === 'live_only'
+          ? allProfsNow
+              .filter((p) => p.login_status === 'logged_in')
+              .map((p) => p.id)
+              .sort((a, b) => a - b)
           : initialProfileIds;
+
+      if (roundProfileIds.length === 0) {
+        await tgSendHtml(
+          chatId,
+          `⚠️ Không tìm thấy profile Gmail <b>Đang Live (logged_in)</b> nào để chạy Google Organic! Hãy bấm <b>🔄 Sync 30 Profile từ Omnilogin</b> trước.`,
+        );
+        break;
+      }
 
       tgState.completed = 0;
       tgState.total = roundProfileIds.length;
@@ -493,91 +503,46 @@ async function runTrafficLoopFromTelegram(
       const { plan, fromPrefetch } = await prepareRoundKeywordPlan(tgState.round, roundProfileIds);
       if (infinite) prefetchNextRoundPlan(tgState.round + 1, roundProfileIds);
 
-      const allProfilesMap = new Map(listProfiles().map((p) => [p.id, p]));
       const allProxies = listProxies();
       const aliveProxies = allProxies.filter((p) => p.status === 'alive');
       const proxyPool = aliveProxies.length > 0 ? aliveProxies : allProxies;
 
-      // High-Yield GSC Architecture (Consistent Non-Headless Chromium 159 + Continuous 5-Proxy Live SEO Pool):
-      // - 5 Proxy workers rotate CONTINUOUSLY through all Live Google accounts (NEVER sitting idle, NEVER switching Chrome binary!)
-      // - 2 Home-Network workers rotate independently through blank/new profiles (NEVER touching Proxy IPs!)
-      // - If no profile is marked logged_in yet, prioritize Omni + Gmail 1 accounts (59 warm accounts) on the 5 Proxies!
-      const liveIdsInRound = (() => {
-        const logged = roundProfileIds.filter((id) => allProfilesMap.get(id)?.login_status === 'logged_in');
-        if (logged.length >= 10) return logged;
-        // Keep all 5 Proxy workers fully fed with logged-in accounts first + warm Omni/Gmail 1 accounts (59 profiles)
-        const warm = roundProfileIds.filter(
-          (id) => !logged.includes(id) && ['Omni', 'Gmail 1'].includes(allProfilesMap.get(id)?.group_name || ''),
-        );
-        return [...logged, ...warm];
-      })();
-      const liveSet = new Set(liveIdsInRound);
-      const guestIdsInRound = roundProfileIds.filter((id) => !liveSet.has(id));
-      const roundTargetTotal = poolMode === 'live_only' ? liveIdsInRound.length : roundProfileIds.length;
-      let dispatchedInRound = 0;
-      let liveCursor = 0;
-      const liveSinglePass = poolMode === 'live_only';
-
-      type WorkerSpec = { netOvr: NetworkOverride; baseTag: string; isLivePool: boolean };
+      // STRICT GSC-SAFE ARCHITECTURE:
+      // - 100% Live Gmail profiles ONLY (zero blank profiles)
+      // - 1 Thread = 1 Dedicated 4G Proxy (up to 7/7 XXProxies)
+      // - Locked to 1 single standalone Chromium kernel, real visible window (headless: false), ZERO System Chrome!
+      type WorkerSpec = { netOvr: NetworkOverride; baseTag: string };
       const workerSpecs: WorkerSpec[] = [];
+      const targetWorkers = Math.max(1, Math.min(threads, roundProfileIds.length, Math.max(1, proxyPool.length)));
 
-      if (poolMode === 'custom') {
-        const pid = roundProfileIds[0];
-        const isLive = allProfilesMap.get(pid)?.login_status === 'logged_in';
-        const netOvr: NetworkOverride =
-          isLive && proxyPool.length > 0 ? { mode: 'proxy', proxyId: proxyPool[0].id } : { mode: 'direct' };
-        workerSpecs.push({
-          netOvr,
-          baseTag: netOvr.mode === 'proxy' ? `Proxy#${netOvr.proxyId}` : 'ChromeThật+Direct',
-          isLivePool: isLive,
-        });
-      } else {
-        const proxyWorkersCount =
-          liveIdsInRound.length > 0 && proxyPool.length > 0
-            ? Math.min(5, proxyPool.length, liveIdsInRound.length)
-            : 0;
-        const directWorkersCount =
-          poolMode === 'all' && guestIdsInRound.length > 0
-            ? Math.min(Math.max(1, threads - proxyWorkersCount), 2, guestIdsInRound.length)
-            : 0;
-
-        for (let i = 0; i < proxyWorkersCount; i++) {
+      if (proxyPool.length > 0) {
+        for (let i = 0; i < targetWorkers; i++) {
           workerSpecs.push({
             netOvr: { mode: 'proxy', proxyId: proxyPool[i].id },
-            baseTag: `Proxy#${proxyPool[i].id}`,
-            isLivePool: true,
+            baseTag: `Proxy#${proxyPool[i].id}(${proxyPool[i].port})`,
           });
         }
-        if (liveIdsInRound.length > 0 && proxyWorkersCount === 0) {
-          workerSpecs.push({
-            netOvr: { mode: 'direct' },
-            baseTag: 'ChromeThật+Direct',
-            isLivePool: true,
-          });
-        }
-        for (let i = 0; i < directWorkersCount; i++) {
-          workerSpecs.push({
-            netOvr: { mode: 'direct' },
-            baseTag: 'ChromeThật+Direct',
-            isLivePool: false,
-          });
-        }
+      } else {
+        workerSpecs.push({
+          netOvr: { mode: 'direct' },
+          baseTag: 'Mạng nhà (1 luồng an toàn)',
+        });
       }
 
       const effectiveThreads = workerSpecs.length;
       const proxySlotCount = workerSpecs.filter((w) => w.netOvr.mode === 'proxy').length;
       const directSlotCount = workerSpecs.filter((w) => w.netOvr.mode === 'direct').length;
       const networkModeLabel =
-        poolMode === 'live_only'
-          ? `${proxySlotCount} Proxy riêng (100% Acc Live • Chrome Thật)`
-          : `${proxySlotCount} Proxy xoay liên tục (Live:${liveIdsInRound.length}) + ${directSlotCount} Mạng nhà (Rỗng:${guestIdsInRound.length})`;
+        proxySlotCount > 0
+          ? `${proxySlotCount}/${proxyPool.length} Proxy 4G độc lập • 100% Acc Live • Cửa sổ thật`
+          : `1 luồng Mạng nhà an toàn (0 Proxy)`;
 
       const progressMsg = await tgSendHtml(
         chatId,
         [
           `<b>🚀 HÀNG ĐỢI ĐANG CHẠY — BƠM TRAFFIC WEB (VÒNG ${tgState.round})</b>`,
           `━━━━━━━━━━━━━━━━━━━━`,
-          `<blockquote>• 📋 Tổng vòng: <b>${roundProfileIds.length} profile</b> • ⚡ <b>${effectiveThreads} luồng</b> (${escHtml(networkModeLabel)})\n• 🛡️ Chống lỗi: Profile dính CAPTCHA tự ép sang <b>Chrome máy tính + Mạng nhà</b> (chạy xuyên suốt)\n• 🎯 Kế hoạch (${fromPrefetch ? '⚡ đã phân tích trước' : 'mới tạo'}): Derma <b>${plan.summary.uniqueDermaKeywords} kw</b> • Pharma <b>${plan.summary.uniquePharmaKeywords} kw</b> (<b>${plan.summary.pharmaArticlesPlanned} bài viết</b>)\n• ⏳ Tiến độ: <b>0/${roundProfileIds.length}</b> • đang khởi tạo trình duyệt...</blockquote>`,
+          `<blockquote>• 📋 Tổng vòng: <b>${roundProfileIds.length} profile Gmail Live</b> • ⚡ <b>${effectiveThreads} luồng</b> (${escHtml(networkModeLabel)})\n• 🔒 Nhân: <b>Chromium độc lập (headless: false)</b> • <b>0</b> Chrome máy • <b>0</b> Profile trắng\n• 🎯 Kế hoạch (${fromPrefetch ? '⚡ đã phân tích trước' : 'mới tạo'}): Derma <b>${plan.summary.uniqueDermaKeywords} kw</b> • Pharma <b>${plan.summary.uniquePharmaKeywords} kw</b> (<b>${plan.summary.pharmaArticlesPlanned} bài viết</b>)\n• ⏳ Tiến độ: <b>0/${roundProfileIds.length}</b> • đang khởi tạo trình duyệt...</blockquote>`,
         ].join('\n'),
       );
       const progressMsgId = Number(progressMsg?.message_id || 0);
@@ -606,10 +571,10 @@ async function runTrafficLoopFromTelegram(
       let consecutiveFails = 0;
       let autoGuardTriggered = false;
       let retriedOk = 0;
-      let sysChromeRescued = 0;
       let lastEditAt = 0;
+      let queueCursor = 0;
       const startedAt = Date.now();
-      appendPumpLog(`=== START ROUND ${tgState.round} | profiles=${roundProfileIds.length} (Live=${liveIdsInRound.length}, Guest=${guestIdsInRound.length}) | threads=${effectiveThreads} (${networkModeLabel}) ===`);
+      appendPumpLog(`=== START ROUND ${tgState.round} | mode=${poolMode} | profiles=${roundProfileIds.length} (100% LIVE) | threads=${effectiveThreads} (${networkModeLabel}) ===`);
 
       const updateLiveProgressCard = async (force = false) => {
         if (!progressMsgId) return;
@@ -618,32 +583,24 @@ async function runTrafficLoopFromTelegram(
         lastEditAt = now;
         const runningPreview = Array.from(activeRunning.values()).slice(0, 10).join(', ') || 'Đang chuyển phiên...';
         const failLine = lastFailNote ? `\n• ⚠️ Lỗi gần nhất: <code>${escHtml(lastFailNote)}</code>` : '';
-        const rescueBits = [
-          retriedOk > 0 ? `🔁 ${retriedOk} tự cứu` : '',
-          sysChromeRescued > 0 ? `🌐 ${sysChromeRescued} Chrome máy` : '',
-        ]
-          .filter(Boolean)
-          .join(' • ');
-        const retryTag = rescueBits ? ` • ${rescueBits}` : '';
+        const retryTag = retriedOk > 0 ? ` • 🔁 ${retriedOk} retry OK` : '';
         await tgEditMessage(
           chatId,
           progressMsgId,
           [
             `<b>🚀 HÀNG ĐỢI ĐANG CHẠY — BƠM TRAFFIC WEB (VÒNG ${tgState.round})</b>`,
             `━━━━━━━━━━━━━━━━━━━━`,
-            `<blockquote>• ⚡ Luồng: <b>${effectiveThreads} luồng</b> (${networkModeLabel})\n• 📋 Tiến độ: <b>${tgState.completed}/${roundProfileIds.length}</b> (🟢 <b>${okCount}</b> OK • 🔴 <b>${failCount}</b> lỗi${retryTag})\n• 🌿 Derma: <b>${dermaSessions} phiên</b> (${dermaPages} trang) • 💊 Pharma: <b>${pharmaSessions} phiên</b> (${pharmaPages} trang)\n• 👤 Đang chạy (${activeRunning.size}): <code>${escHtml(runningPreview)}</code>${failLine}</blockquote>`,
+            `<blockquote>• ⚡ Luồng: <b>${effectiveThreads} luồng</b> (${escHtml(networkModeLabel)})\n• 📋 Tiến độ: <b>${tgState.completed}/${roundProfileIds.length}</b> (🟢 <b>${okCount}</b> OK • 🔴 <b>${failCount}</b> lỗi${retryTag})\n• 🌿 Derma: <b>${dermaSessions} phiên</b> (${dermaPages} trang) • 💊 Pharma: <b>${pharmaSessions} phiên</b> (${pharmaPages} trang)\n• 👤 Đang chạy (${activeRunning.size}): <code>${escHtml(runningPreview)}</code>${failLine}</blockquote>`,
           ].join('\n'),
         );
       };
 
-      // Periodic heartbeat keeps Telegram live card 100% accurate
       const progressHeartbeat = setInterval(() => {
         if (!tgState.abortRequested) void updateLiveProgressCard(true);
       }, 15_000);
 
       const waitForSafeFreeRam = async () => {
-        // Protect 16GB machine from disk-swap lag & Chrome OOM: keep >= 1.6GB free before spawning next Chrome
-        const MIN_FREE_BYTES = 1.6 * 1024 * 1024 * 1024;
+        const MIN_FREE_BYTES = 1.4 * 1024 * 1024 * 1024;
         let waited = 0;
         while (!tgState.abortRequested && os.freemem() < MIN_FREE_BYTES && waited < 90_000) {
           await new Promise((r) => setTimeout(r, 4000));
@@ -654,89 +611,45 @@ async function runTrafficLoopFromTelegram(
       const worker = async (wIdx: number) => {
         const spec = workerSpecs[wIdx];
         if (!spec) return;
-        if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 4500));
+        if (wIdx > 0) await new Promise((r) => setTimeout(r, wIdx * 4000));
         while (!tgState.abortRequested) {
-          if (dispatchedInRound >= roundTargetTotal) break;
-          let pid: number | undefined;
-          let runningLiveProfile = false;
-
-          if (poolMode === 'custom') {
-            pid = roundProfileIds[dispatchedInRound];
-            runningLiveProfile = spec.isLivePool;
-          } else if (spec.isLivePool) {
-            if (liveIdsInRound.length === 0) break;
-            if (liveSinglePass && liveCursor >= liveIdsInRound.length) break;
-            // Pick next Live Google account not currently open in another worker
-            let picked: number | undefined;
-            for (let tries = 0; tries < liveIdsInRound.length; tries++) {
-              const cand = liveIdsInRound[liveCursor % liveIdsInRound.length];
-              liveCursor++;
-              if (!activeRunning.has(cand)) {
-                picked = cand;
-                break;
-              }
-            }
-            pid = picked;
-            runningLiveProfile = true;
-          } else {
-            if (guestIdsInRound.length === 0) break;
-            let picked: number | undefined;
-            for (let tries = 0; tries < guestIdsInRound.length; tries++) {
-              const cand = guestIdsInRound[guestRotationCursor % guestIdsInRound.length];
-              guestRotationCursor++;
-              if (!activeRunning.has(cand)) {
-                picked = cand;
-                break;
-              }
-            }
-            pid = picked;
-            runningLiveProfile = false;
-          }
+          if (queueCursor >= roundProfileIds.length) break;
+          const pid = roundProfileIds[queueCursor++];
           if (pid === undefined) break;
-          dispatchedInRound++;
 
           await waitForSafeFreeRam();
           if (tgState.abortRequested) break;
           activeRunning.set(pid, `#${pid}`);
           void updateLiveProgressCard(activeRunning.size === effectiveThreads);
 
-          // Consistent non-headless Chromium 159 for ALL profiles (NEVER switch binary -> preserves 100% Gmail cookies & SIDCC!):
-          // - Live/Warm account -> Dedicated Proxy (85% Google Organic SERP!)
-          // - Blank/New profile -> Home Network ONLY (25% Google + 75% Direct/Brand + clean direct fallback on CAPTCHA)
-          let usedOvr: NetworkOverride = runningLiveProfile ? spec.netOvr : { mode: 'direct' };
-          let usedSysChrome = false;
-          let slotTag = runningLiveProfile ? spec.baseTag : 'Mạng nhà';
+          const usedOvr: NetworkOverride = spec.netOvr;
+          let slotTag = spec.baseTag;
           let wasRetried = false;
 
-          const organicChance = runningLiveProfile ? 0.85 : 0.25;
           let res: Awaited<ReturnType<typeof runCodexScriptOnDannyProfile>>;
           try {
             res = await runCodexScriptOnDannyProfile({
               scriptFile: 'khaihoan-derma-rank-qa.js',
               profileId: pid,
-              windowMode: 'hidden',
+              windowMode: 'tile',
               closeAfter: true,
               networkOverride: usedOvr,
               useSystemChrome: false,
               params: {
-                organicChance,
-                directFallbackOnCaptcha: !runningLiveProfile,
+                organicChance: 0.88,
+                directFallbackOnCaptcha: false,
               },
             });
 
-            // Single-session clean recovery on CAPTCHA or transient crash -> retry ONCE on Direct with same Chromium 159 + Direct Fallback
-            // (NEVER permanently ban a Live profile from Proxy, NEVER switch Chrome binary!)
+            // Clean 1x retry on the SAME locked standalone Chromium + dedicated proxy (auto-rotates IP after cooldown)
             if (!res.ok && !tgState.abortRequested) {
               const firstErr = String(res.error || 'unknown').replace(/\s+/g, ' ').slice(0, 140);
-              const isCaptcha = /GOOGLE_CAPTCHA_DETECTED|captcha|sorry\/index/i.test(firstErr);
-              usedOvr = { mode: 'direct' };
-              usedSysChrome = false;
-              slotTag = isCaptcha ? 'Mạng nhà(CAPTCHA)' : 'Mạng nhà(retry)';
+              slotTag = `${spec.baseTag}(retry)`;
               wasRetried = true;
               appendPumpLog(
-                `[R${tgState.round}] #${pid} (${spec.baseTag}) ESCALATE -> ${slotTag} after ${Math.round(res.elapsedMs / 1000)}s | err=${firstErr}`,
+                `[R${tgState.round}] #${pid} (${spec.baseTag}) RETRY same locked Chromium after ${Math.round(res.elapsedMs / 1000)}s | err=${firstErr}`,
               );
-              await new Promise((r) => setTimeout(r, 4500));
+              await new Promise((r) => setTimeout(r, 5000));
               if (!tgState.abortRequested) {
                 await waitForSafeFreeRam();
               }
@@ -744,13 +657,13 @@ async function runTrafficLoopFromTelegram(
                 res = await runCodexScriptOnDannyProfile({
                   scriptFile: 'khaihoan-derma-rank-qa.js',
                   profileId: pid,
-                  windowMode: 'hidden',
+                  windowMode: 'tile',
                   closeAfter: true,
                   networkOverride: usedOvr,
                   useSystemChrome: false,
                   params: {
-                    organicChance: isCaptcha ? 0.20 : organicChance,
-                    directFallbackOnCaptcha: true,
+                    organicChance: 0.88,
+                    directFallbackOnCaptcha: false,
                   },
                 });
               }
@@ -778,7 +691,6 @@ async function runTrafficLoopFromTelegram(
             okCount++;
             consecutiveFails = 0;
             if (wasRetried) retriedOk++;
-            if (usedSysChrome) sysChromeRescued++;
             if (usedOvr.mode === 'proxy') proxyOk++;
             else directOk++;
             if (dOkSite) {
@@ -798,6 +710,11 @@ async function runTrafficLoopFromTelegram(
                 pharmaGoogle++;
                 if (pRank > 0 || p.targetResult?.url) pharmaOrganicFound++;
               }
+            }
+            // Brief natural cooldown between profiles per worker (15-25s)
+            if (queueCursor < roundProfileIds.length && !tgState.abortRequested) {
+              const gapMs = (15 + Math.floor(Math.random() * 11)) * 1000;
+              await new Promise((r) => setTimeout(r, gapMs));
             }
             if (d.siteAudit?.domHealth?.reviewsEngaged || p.siteAudit?.domHealth?.reviewsEngaged || out.micro?.reviewsEngaged) reviewsEngaged++;
             if (d.siteAudit?.domHealth?.eeatVisited || p.siteAudit?.domHealth?.eeatVisited || out.micro?.eeatVisited) eeatVisited++;
@@ -838,7 +755,7 @@ async function runTrafficLoopFromTelegram(
                 pumpLogTail: readPumpLogTail(30),
                 ramFreeGB: Number((os.freemem() / 1024 / 1024 / 1024).toFixed(2)),
                 resumeConfig: {
-                  poolMode: poolMode === 'live_only' ? 'live_only' : 'all',
+                  poolMode: poolMode === 'live_only' ? 'live_only' : 'omni_30',
                   threads: Math.max(1, threads),
                 },
               };
@@ -1140,10 +1057,26 @@ async function handleTelegramUpdate(upd: any) {
   if (cb) {
     await tgApi(activeToken, 'answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
     const data = String(cb.data || '');
-    if (data === 'db_pump_all') {
-      const ids = listProfiles().map((p) => p.id).sort((a, b) => a - b);
-      const targetIds = ids.length > 0 ? ids : Array.from({ length: 30 }, (_, i) => 37 + i);
-      void runTrafficLoopFromTelegram(chatId, targetIds, 7, true, 'all');
+    if (data === 'db_pump_omni_7' || data === 'db_pump_all') {
+      const omniLive = listProfiles()
+        .filter((p) => p.id >= 37 && p.id <= 66 && p.login_status === 'logged_in')
+        .map((p) => p.id)
+        .sort((a, b) => a - b);
+      if (omniLive.length === 0) {
+        await tgSendHtml(chatId, '⚠️ Chưa có acc Omni (37–66) nào ở trạng thái Live. Bấm <b>🔄 Sync 30 Profile từ Omnilogin</b> trước nhé.');
+        return;
+      }
+      void runTrafficLoopFromTelegram(chatId, omniLive, 7, true, 'omni_30');
+    } else if (data === 'db_pump_omni_6') {
+      const omniLive = listProfiles()
+        .filter((p) => p.id >= 37 && p.id <= 66 && p.login_status === 'logged_in')
+        .map((p) => p.id)
+        .sort((a, b) => a - b);
+      if (omniLive.length === 0) {
+        await tgSendHtml(chatId, '⚠️ Chưa có acc Omni (37–66) nào ở trạng thái Live. Bấm <b>🔄 Sync 30 Profile từ Omnilogin</b> trước nhé.');
+        return;
+      }
+      void runTrafficLoopFromTelegram(chatId, omniLive, 6, true, 'omni_30');
     } else if (data === 'db_pump_live') {
       const liveIds = listProfiles()
         .filter((p) => p.login_status === 'logged_in')
@@ -1153,7 +1086,7 @@ async function handleTelegramUpdate(upd: any) {
         await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: '⚠️ Chưa có profile nào ở trạng thái Đã login.' });
         return;
       }
-      void runTrafficLoopFromTelegram(chatId, liveIds, 5, true, 'live_only');
+      void runTrafficLoopFromTelegram(chatId, liveIds, 7, true, 'live_only');
     } else if (data === 'db_warmup_guest') {
       void runGuestWarmupFromTelegram(chatId);
     } else if (data === 'db_test_one') {
@@ -1192,7 +1125,7 @@ async function handleTelegramUpdate(upd: any) {
               const r = await runCodexScriptOnDannyProfile({
                 scriptFile: 'google-map-traffic-derma.js',
                 profileId: pid,
-                windowMode: 'hidden',
+                windowMode: 'tile',
                 closeAfter: true,
               });
               tgState.completed++;
@@ -1341,18 +1274,18 @@ export async function sendTelegramAlertIfRunning(htmlText: string): Promise<bool
 
 export function getAutoHealStatus() {
   const alert = readAutoHealAlert();
-  let lastPumpConfig: { poolMode: 'all' | 'live_only'; threads: number; updatedAt?: string } = {
-    poolMode: 'all',
-    threads: 8,
+  let lastPumpConfig: { poolMode: 'omni_30' | 'live_only'; threads: number; updatedAt?: string } = {
+    poolMode: 'omni_30',
+    threads: 7,
   };
   try {
     const raw = getSetting('auto_heal_last_pump', '');
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed?.poolMode === 'live_only' || parsed?.poolMode === 'all') {
+      if (parsed?.poolMode === 'live_only' || parsed?.poolMode === 'omni_30') {
         lastPumpConfig = {
           poolMode: parsed.poolMode,
-          threads: Number(parsed.threads || 8),
+          threads: Number(parsed.threads || 7),
           updatedAt: parsed.updatedAt,
         };
       }
@@ -1385,7 +1318,7 @@ export function getAutoHealStatus() {
 
 export async function resolveAutoHealAndResume(input?: {
   resume?: boolean;
-  poolMode?: 'all' | 'live_only';
+  poolMode?: 'omni_30' | 'live_only';
   threads?: number;
   resolutionSummary?: string;
   reportHtml?: string;
@@ -1414,8 +1347,8 @@ export async function resolveAutoHealAndResume(input?: {
   }
 
   const statusNow = getAutoHealStatus();
-  const mode = input?.poolMode || prev?.resumeConfig?.poolMode || statusNow.lastPumpConfig.poolMode || 'all';
-  const threads = Number(input?.threads || prev?.resumeConfig?.threads || statusNow.lastPumpConfig.threads || 8);
+  const mode = input?.poolMode || prev?.resumeConfig?.poolMode || statusNow.lastPumpConfig.poolMode || 'omni_30';
+  const threads = Number(input?.threads || prev?.resumeConfig?.threads || statusNow.lastPumpConfig.threads || 7);
   const chatId = tgState.chatId || Number(getSetting('telegram_chat_id', '') || readCodexEnvValue('TELEGRAM_ALLOWED_CHAT_ID') || 0);
   if (!activeToken) {
     activeToken = getSetting('telegram_bot_token', '').trim();
@@ -1428,7 +1361,7 @@ export async function resolveAutoHealAndResume(input?: {
   const targetIds =
     mode === 'live_only'
       ? allProfiles.filter((p) => p.login_status === 'logged_in').map((p) => p.id).sort((a, b) => a - b)
-      : allProfiles.map((p) => p.id).sort((a, b) => a - b);
+      : allProfiles.filter((p) => p.id >= 37 && p.id <= 66 && p.login_status === 'logged_in').map((p) => p.id).sort((a, b) => a - b);
 
   if (targetIds.length === 0) {
     return { ok: false, resumed: false, error: 'Không có profile nào để chạy lại' };
