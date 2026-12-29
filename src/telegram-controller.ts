@@ -795,19 +795,8 @@ async function runTrafficLoopFromTelegram(
             error: res.ok ? undefined : String(res.error || '').slice(0, 140),
           });
 
-          // Consolidated live card edit + clean grouped checkpoint every 20 profiles (ZERO per-profile spam!)
-          await updateLiveProgressCard(tgState.completed % 5 === 0);
-          if (tgState.completed > 0 && tgState.completed % 20 === 0 && tgState.completed < roundProfileIds.length) {
-            const recentFail = failedSummary.slice(-6).join(', ');
-            await tgSendHtml(
-              chatId,
-              [
-                `<b>📊 BÁO CÁO GOM NHÓM — VÒNG ${tgState.round} (${tgState.completed}/${roundProfileIds.length})</b>`,
-                `━━━━━━━━━━━━━━━━━━━━`,
-                `<blockquote>• 📈 Tiến độ: 🟢 <b>${okCount}</b> OK (Proxy: ${proxyOk} • Direct: ${directOk}) • 🔴 <b>${failCount}</b> lỗi${recentFail ? `\n• ⚠️ Lỗi gần đây: <code>${escHtml(recentFail)}</code>` : ''}\n• 🌿 <b>Derma:</b> ${dermaSessions} phiên • ${dermaPages} trang (${dermaOrganicFound}/${dermaGoogle} trúng SERP)\n• 💊 <b>Pharma:</b> ${pharmaSessions} phiên • ${pharmaPages} trang (${pharmaOrganicFound}/${pharmaGoogle} trúng SERP)</blockquote>`,
-              ].join('\n'),
-            ).catch(() => {});
-          }
+          // Consolidated live card edit only — send round summary strictly at end of full round (30/30) like Omnilogin
+          await updateLiveProgressCard(tgState.completed % 5 === 0 || tgState.completed === roundProfileIds.length);
         }
       };
 
