@@ -312,6 +312,28 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   // --- Proxies ---
+  if (path === '/api/proxies/xxproxy-config' && method === 'GET') {
+    const k = String(getAllSettings().xxproxy_api_key || '').trim();
+    return sendJson(res, 200, {
+      hasKey: Boolean(k),
+      keyMasked: k ? `${k.slice(0, 6)}...${k.slice(-4)}` : '',
+    });
+  }
+  if (path === '/api/proxies/sync-xxproxy' && method === 'POST') {
+    const b = await readJson<{
+      apiKey?: string;
+      replaceExistingXx?: boolean;
+      verifyLive?: boolean;
+      autoDistribute?: boolean;
+    }>();
+    const rep = await syncXxProxiesIntoDb({
+      apiKey: b.apiKey,
+      replaceExistingXx: b.replaceExistingXx !== false,
+      verifyLive: b.verifyLive !== false,
+      autoDistribute: b.autoDistribute !== false,
+    });
+    return sendJson(res, rep.ok ? 200 : 400, rep);
+  }
   if (path === '/api/proxies' && method === 'GET') return sendJson(res, 200, listProxies());
   if (path === '/api/proxies' && method === 'POST') {
     const b = await readJson<any>();

@@ -26,7 +26,7 @@ import {
 import { prepareDannyUserDataForStandardChrome } from './omni-cookie-decryptor.js';
 import { getExtensionPathsForProfile } from './extensions.js';
 import { checkProfileCookieLiveHttp, registerLiveCookiePuller, setProfileLoginStatus } from './cookie-health.js';
-import { startLocalProxyTunnel, type RunningProxyTunnel } from './proxy-tunnel.js';
+import { checkProxyLive, startLocalProxyTunnel, type RunningProxyTunnel } from './proxy-tunnel.js';
 
 export type ActiveBrowserSession = {
   profileId: number;
@@ -84,22 +84,53 @@ function testTcpReachable(host: string, port: number, timeoutMs = 4500): Promise
 
 /**
  * Syncs ALL active proxies from Danny's XXProxy API directly into DannyBrowser SQLite (`proxies` table)
- * so every paid XXProxy slot (e.g. 7/7 4G proxies) is automatically available without manual entry.
+ * with optional live TCP/HTTP verification, stale XXProxy cleanup, and automatic round-robin distribution to all profiles.
  */
-export async function syncXxProxiesIntoDb(): Promise<{ synced: number; total: number }> {
-  const apiKey = getSetting('xxproxy_api_key', '').trim() || readEnvKeyFallback('XXPROXY_API_KEY');
-  if (!apiKey) return { synced: 0, total: listProxies().length };
+export async function syncXxProxiesIntoDb(options?: {
+  apiKey?: string;
+  replaceExistingXx?: boolean;
+  verifyLive?: boolean;
+  autoDistribute?: boolean;
+}): Promise<{
+  ok: boolean;
+  synced: number;
+  aliveCount: number;
+  deadCount: number;
+  removedStale: number;
+  distributedProfiles: number;
+  total: number;
+  error?: string;
+}> {
+  const providedKey = String(options?.apiKey || '').trim();
+  if (providedKey) {
+    setSetting('xxproxy_api_key', providedKey);
+  }
+  const apiKey = providedKey || getSetting('xxproxy_api_key', '').trim() || readEnvKeyFallback('XXPROXY_API_KEY');
+  if (!apiKey) {
+    return { ok: false, synced: 0, aliveCount: 0, deadCount: 0, removedStale: 0, distributedProfiles: 0, total: listProxies().length, error: 'Chưa nhập XXProxy API Key' };
+  }
   try {
     const res = await fetch('https://app.xxproxy.com/api/public/proxies', {
       headers: { 'x-api-key': apiKey },
       signal: AbortSignal.timeout(15000),
     });
-    if (!res.ok) return { synced: 0, total: listProxies().length };
-    const data = (await res.json()) as {
-      success?: boolean;
-      proxies?: Array<XxProxyApiItem & { status?: string; name?: string }>;
-    };
-    if (!data.success || !Array.isArray(data.proxies)) return { synced: 0, total: listProxies().length };
+    const rawText = await res.text();
+    let data: { success?: boolean; message?: string; proxies?: Array<XxProxyApiItem & { status?: string; name?: string }> } = {};
+    try {
+      data = JSON.parse(rawText);
+    } catch {}
+    if (!res.ok || !data.success || !Array.isArray(data.proxies)) {
+      return {
+        ok: false,
+        synced: 0,
+        aliveCount: 0,
+        deadCount: 0,
+        removedStale: 0,
+        distributedProfiles: 0,
+        total: listProxies().length,
+        error: data.message ? `XXProxy HTTP ${res.status}: ${data.message}` : `XXProxy HTTP ${res.status}`,
+      };
+    }
 
     const activeItems = data.proxies
       .filter((it) => {
@@ -112,7 +143,9 @@ export async function syncXxProxiesIntoDb(): Promise<{ synced: number; total: nu
     const db = getDb();
     const existing = listProxies();
     const byHostPort = new Map(existing.map((p) => [`${p.host.toLowerCase()}:${p.port}`, p]));
+    const activeKeys = new Set<string>();
     const now = new Date().toISOString();
+    const touchedIds: number[] = [];
     let synced = 0;
 
     for (const item of activeItems) {
@@ -127,23 +160,90 @@ export async function syncXxProxiesIntoDb(): Promise<{ synced: number; total: nu
       if (!host || !port) continue;
 
       const key = `${host.toLowerCase()}:${port}`;
+      activeKeys.add(key);
       const match = byHostPort.get(key);
       const label = `XXProxy-${item.id}`;
       if (match) {
         db.prepare(
           `UPDATE proxies SET name = ?, protocol = ?, username = ?, password = ?, status = 'alive', last_ip = ?, last_checked_at = ? WHERE id = ?`,
         ).run(label, proto, username, password, String(item.ip || match.last_ip || ''), now, match.id);
+        touchedIds.push(match.id);
       } else {
-        db.prepare(
-          `INSERT INTO proxies (name, protocol, host, port, username, password, change_ip_url, status, last_ip, country, latency_ms, last_checked_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, '', 'alive', ?, 'VN', 0, ?, ?)`,
-        ).run(label, proto, host, port, username, password, String(item.ip || ''), now, now);
+        const ins = db
+          .prepare(
+            `INSERT INTO proxies (name, protocol, host, port, username, password, change_ip_url, status, last_ip, country, latency_ms, last_checked_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, '', 'alive', ?, 'VN', 0, ?, ?)`,
+          )
+          .run(label, proto, host, port, username, password, String(item.ip || ''), now, now);
+        touchedIds.push(Number(ins.lastInsertRowid));
       }
       synced++;
     }
-    return { synced, total: listProxies().length };
-  } catch {
-    return { synced: 0, total: listProxies().length };
+
+    let removedStale = 0;
+    if (options?.replaceExistingXx && activeKeys.size > 0) {
+      for (const old of existing) {
+        const isXx = old.host.toLowerCase().includes('xxproxycom') || old.name.toLowerCase().includes('xxproxy');
+        const k = `${old.host.toLowerCase()}:${old.port}`;
+        if (isXx && !activeKeys.has(k)) {
+          db.prepare(`UPDATE profiles SET proxy_id = NULL WHERE proxy_id = ?`).run(old.id);
+          db.prepare(`DELETE FROM proxies WHERE id = ?`).run(old.id);
+          removedStale++;
+        }
+      }
+    }
+
+    let aliveCount = synced;
+    let deadCount = 0;
+    if (options?.verifyLive && touchedIds.length > 0) {
+      aliveCount = 0;
+      const checks = await Promise.all(
+        touchedIds.map(async (id) => {
+          const pr = getProxy(id);
+          if (!pr) return { id, alive: false };
+          const chk = await checkProxyLive(pr).catch(() => ({ alive: false, ip: '', country: '', latencyMs: 0 }));
+          db.prepare(`UPDATE proxies SET status = ?, last_ip = ?, country = ?, latency_ms = ?, last_checked_at = ? WHERE id = ?`).run(
+            chk.alive ? 'alive' : 'dead',
+            chk.ip || pr.last_ip || '',
+            chk.country || pr.country || 'VN',
+            chk.latencyMs || 0,
+            new Date().toISOString(),
+            id,
+          );
+          return { id, alive: Boolean(chk.alive) };
+        }),
+      );
+      aliveCount = checks.filter((c) => c.alive).length;
+      deadCount = checks.length - aliveCount;
+    }
+
+    let distributedProfiles = 0;
+    if (options?.autoDistribute) {
+      const aliveProxies = listProxies()
+        .filter((p) => p.status === 'alive')
+        .sort((a, b) => a.id - b.id);
+      if (aliveProxies.length > 0) {
+        const allProfs = db.prepare(`SELECT id FROM profiles ORDER BY id ASC`).all() as Array<{ id: number }>;
+        for (let i = 0; i < allProfs.length; i++) {
+          const px = aliveProxies[i % aliveProxies.length];
+          db.prepare(`UPDATE profiles SET proxy_id = ? WHERE id = ?`).run(px.id, allProfs[i].id);
+          distributedProfiles++;
+        }
+      }
+    }
+
+    return { ok: true, synced, aliveCount, deadCount, removedStale, distributedProfiles, total: listProxies().length };
+  } catch (err: any) {
+    return {
+      ok: false,
+      synced: 0,
+      aliveCount: 0,
+      deadCount: 0,
+      removedStale: 0,
+      distributedProfiles: 0,
+      total: listProxies().length,
+      error: err?.message || String(err),
+    };
   }
 }
 

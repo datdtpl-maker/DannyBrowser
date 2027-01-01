@@ -683,6 +683,48 @@ window.runCodexQuick = async (scriptFile) => {
 };
 
 // --- Proxies ---
+async function loadXxProxyConfig() {
+  try {
+    const cfg = await api('/api/proxies/xxproxy-config');
+    if ($('xxProxyKeyPill')) {
+      $('xxProxyKeyPill').textContent = cfg.hasKey ? `Đã lưu Key (${cfg.keyMasked})` : 'Chưa lưu API Key';
+      $('xxProxyKeyPill').className = `tag-pill ${cfg.hasKey ? 'st-running' : 'st-unknown'}`;
+    }
+  } catch {}
+}
+
+if ($('btnSyncXxProxyApi')) {
+  $('btnSyncXxProxyApi').onclick = async () => {
+    const btn = $('btnSyncXxProxyApi');
+    const out = $('xxProxySyncResult');
+    const apiKey = ($('xxProxyApiKeyInput')?.value || '').trim();
+    const replaceExistingXx = $('chkXxReplaceOld') ? $('chkXxReplaceOld').checked : true;
+    const autoDistribute = $('chkXxAutoDistribute') ? $('chkXxAutoDistribute').checked : true;
+    btn.disabled = true;
+    btn.textContent = 'Đang quét & kiểm tra Live...';
+    if (out) out.textContent = 'Đang kết nối API XXProxy và đo tốc độ từng proxy...';
+    try {
+      const res = await api('/api/proxies/sync-xxproxy', {
+        method: 'POST',
+        body: JSON.stringify({ apiKey, replaceExistingXx, verifyLive: true, autoDistribute }),
+      });
+      if ($('xxProxyApiKeyInput') && apiKey) $('xxProxyApiKeyInput').value = '';
+      const msg = `Quét xong: ${res.aliveCount}/${res.synced} Proxy LIVE${res.deadCount ? ` (${res.deadCount} chết)` : ''}${res.removedStale ? ` • Đã dọn ${res.removedStale} proxy cũ` : ''}${res.distributedProfiles ? ` • Đã chia đều cho ${res.distributedProfiles} profile` : ''}`;
+      if (out) out.textContent = msg;
+      toast(msg);
+      await loadXxProxyConfig();
+      await refreshAll();
+    } catch (err) {
+      if (out) out.textContent = 'Lỗi: ' + err.message;
+      toast('Lỗi quét XXProxy API: ' + err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Quét & Nạp toàn bộ Proxy Live';
+    }
+  };
+}
+void loadXxProxyConfig();
+
 $('btnImportProxies').onclick = async () => {
   const bulkText = $('bulkProxyInput').value.trim();
   if (!bulkText) return toast('Dán danh sách proxy trước khi nhập', true);

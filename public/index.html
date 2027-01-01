@@ -213,6 +213,29 @@
 
       <!-- TAB 2: PROXIES -->
       <section class="tab-panel" id="tab-proxies">
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-head">
+            <h3>Đồng bộ &amp; Quét Proxy Live qua API Key (XXProxy)</h3>
+            <span class="tag-pill st-unknown" id="xxProxyKeyPill">Chưa lưu API Key</span>
+          </div>
+          <p class="hint" style="margin-bottom:10px">
+            Nhập <strong>API Key</strong> từ trang <code>app.xxproxy.com</code> rồi bấm quét — hệ thống sẽ tự lấy toàn bộ proxy đang hoạt động, kiểm tra sống/chết thực tế, dọn proxy hết hạn và chia đều cho toàn bộ profile.
+          </p>
+          <div class="row-actions" style="flex-wrap:wrap;gap:10px;align-items:center">
+            <input id="xxProxyApiKeyInput" class="input mono" type="password" style="flex:1;min-width:280px" placeholder="Dán XXProxy API Key (để trống nếu muốn quét bằng Key đã lưu)..." />
+            <button class="btn btn-primary" id="btnSyncXxProxyApi">Quét &amp; Nạp toàn bộ Proxy Live</button>
+          </div>
+          <div class="row-actions" style="margin-top:10px;gap:16px;flex-wrap:wrap">
+            <label style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px">
+              <input type="checkbox" id="chkXxReplaceOld" checked /> Tự xóa proxy XXProxy cũ đã hết hạn
+            </label>
+            <label style="margin:0;display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12.5px">
+              <input type="checkbox" id="chkXxAutoDistribute" checked /> Tự động chia đều Proxy Live cho toàn bộ Profile
+            </label>
+          </div>
+          <div id="xxProxySyncResult" class="hint" style="margin-top:8px"></div>
+        </div>
+
         <div class="grid-2-uneven">
           <div class="card">
             <div class="card-head">
