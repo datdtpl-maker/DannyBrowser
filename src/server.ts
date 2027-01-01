@@ -715,7 +715,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     return sendJson(res, 200, getTelegramStatus());
   }
   if (path === '/api/telegram/start' && method === 'POST') {
-    const b = await readJson<{ token?: string; chatId?: string | number }>();
+    const b = await readJson<{ token?: string; chatId?: string | number; silent?: boolean }>();
     return sendJson(res, 200, await startTelegramBot(b));
   }
   if (path === '/api/telegram/stop' && method === 'POST') {

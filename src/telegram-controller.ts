@@ -1267,11 +1267,15 @@ export function stopTelegramBot() {
 
 export function autoStartTelegramIfConfigured() {
   const savedToken = getSetting('telegram_bot_token', '').trim();
-  if (savedToken) {
+  if (!savedToken) return;
+  const attemptStart = () => {
+    if (tgState.running) return;
     void startTelegramBot({ token: savedToken, silent: true }).catch((e) => {
       tgState.lastError = e?.message || String(e);
+      setTimeout(attemptStart, 15_000);
     });
-  }
+  };
+  attemptStart();
 }
 
 export async function sendTelegramAlertIfRunning(htmlText: string): Promise<boolean> {
