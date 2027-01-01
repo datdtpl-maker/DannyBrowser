@@ -154,7 +154,7 @@ export async function checkProfileCookieLiveHttp(
 
   if (hasAuthCookies && header.length > 0) {
     try {
-      const activeMajor = String(getSetting('active_chrome_version', '159.0.8154.112')).match(/^(\d+)/)?.[1] || '159';
+      const activeMajor = String(getSetting('active_chrome_version', '141.0.7390.125')).match(/^(\d+)/)?.[1] || '141';
       const ua = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${activeMajor}.0.0.0 Safari/537.36`;
 
       // Verify live session via www.google.com SignOutOptions OR authoritative ListAccounts (authenticated=1, signedOut=0) + active SIDCC

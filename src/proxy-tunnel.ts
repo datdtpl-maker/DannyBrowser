@@ -188,12 +188,16 @@ export async function startLocalProxyTunnel(proxy: Pick<ProxyRow, 'protocol' | '
         method: clientReq.method,
         path: rawUrl,
         headers,
+        timeout: 30_000,
       },
       (upRes) => {
         clientRes.writeHead(upRes.statusCode || 502, upRes.headers);
         upRes.pipe(clientRes);
       },
     );
+    upReq.on('timeout', () => {
+      upReq.destroy(new Error('Upstream HTTP timeout'));
+    });
     upReq.on('error', () => {
       if (!clientRes.headersSent) {
         clientRes.writeHead(502);
@@ -215,12 +219,18 @@ export async function startLocalProxyTunnel(proxy: Pick<ProxyRow, 'protocol' | '
         .then((upSock) => {
           sockets.add(upSock);
           upSock.once('close', () => sockets.delete(upSock));
+          upSock.setTimeout(120_000, () => {
+            upSock.destroy();
+            clientSock.destroy();
+          });
           clientSock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
           if (head.length > 0) upSock.write(head);
           upSock.pipe(clientSock);
           clientSock.pipe(upSock);
           upSock.on('error', () => clientSock.destroy());
           clientSock.on('error', () => upSock.destroy());
+          upSock.once('close', () => clientSock.destroy());
+          clientSock.once('close', () => upSock.destroy());
         })
         .catch(() => {
           try {
@@ -231,13 +241,29 @@ export async function startLocalProxyTunnel(proxy: Pick<ProxyRow, 'protocol' | '
       return;
     }
 
-    // Upstream HTTP CONNECT with Proxy-Authorization injection
+    // Upstream HTTP CONNECT with Proxy-Authorization injection + handshake/idle timeouts so dead 4G sockets never hang Chrome
     const upSock = net.createConnection({ host: proxy.host, port: proxy.port });
     sockets.add(upSock);
-    upSock.once('close', () => sockets.delete(upSock));
+    upSock.once('close', () => {
+      sockets.delete(upSock);
+      clientSock.destroy();
+    });
+    clientSock.once('close', () => {
+      upSock.destroy();
+    });
 
     let connected = false;
     let respBuf = '';
+
+    upSock.setTimeout(25_000, () => {
+      if (!connected) {
+        try {
+          clientSock.write('HTTP/1.1 504 Gateway Timeout\r\n\r\n');
+        } catch {}
+      }
+      clientSock.destroy();
+      upSock.destroy();
+    });
 
     upSock.once('connect', () => {
       let connectReq = `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\nHost: ${targetHost}:${targetPort}\r\n`;
@@ -266,6 +292,7 @@ export async function startLocalProxyTunnel(proxy: Pick<ProxyRow, 'protocol' | '
       }
 
       connected = true;
+      upSock.setTimeout(120_000);
       clientSock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (restStr.length > 0) clientSock.write(Buffer.from(restStr, 'latin1'));
       if (head.length > 0) upSock.write(head);

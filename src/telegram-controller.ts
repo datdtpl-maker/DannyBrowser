@@ -223,7 +223,7 @@ function sendMainMenu(chatId: number, header?: string) {
   const liveCount = allProfs.filter((p) => p.login_status === 'logged_in').length;
   const proxyCount = listProxies().filter((p) => p.status === 'alive').length || listProxies().length;
   const runCount = listRunningSessions().length;
-  const activeVer = getSetting('active_chrome_version', '159');
+  const activeVer = getSetting('active_chrome_version', '141.0.7390.125');
   const text = [
     header || '<b>🖥️ DANNYBROWSER STUDIO v2.6 — GSC-SAFE OMNI 30 LIVE</b>',
     `━━━━━━━━━━━━━━━━━━━━`,
@@ -449,6 +449,12 @@ async function runTrafficLoopFromTelegram(
   clearStaleRankOutputFiles(0);
   if (poolMode === 'omni_30' || poolMode === 'live_only') {
     setSetting('auto_heal_last_pump', JSON.stringify({ poolMode, threads, updatedAt: new Date().toISOString() }));
+    if (infinite) {
+      setSetting(
+        'pump_auto_resume',
+        JSON.stringify({ active: true, poolMode, threads, chatId, updatedAt: new Date().toISOString() }),
+      );
+    }
   }
   tgState.pumpLabel =
     poolMode === 'omni_30'
@@ -1172,7 +1178,7 @@ async function handleTelegramUpdate(upd: any) {
       await tgSendHtml(
         chatId,
         [
-          `<b>📊 TRẠNG THÁI DANNYBROWSER STUDIO v2.5</b>`,
+          `<b>📊 TRẠNG THÁI DANNYBROWSER STUDIO v2.6</b>`,
           `━━━━━━━━━━━━━━━━━━━━`,
           `<blockquote>• 📦 Tổng Profile: <b>${listProfiles().length}</b> (Không giới hạn)\n• 🌐 Chrome đang mở: <b>${running.length}</b>${running.length ? ` (<code>${runningNames}</code>)` : ''}\n• ⚡ Luồng bơm: <b>${tgState.pumpActive ? `${escHtml(tgState.pumpLabel)} — Vòng ${tgState.round} (${tgState.completed}/${tgState.total})` : 'Đang rảnh'}</b>\n• 🧠 RAM trống: <b>${(os.freemem() / 1024 / 1024 / 1024).toFixed(2)} GB</b> • 🛡️ Auto-Heal: <b>ON</b></blockquote>`,
         ].join('\n'),
@@ -1180,6 +1186,7 @@ async function handleTelegramUpdate(upd: any) {
       );
     } else if (data === 'db_stop') {
       tgState.abortRequested = true;
+      setSetting('pump_auto_resume', JSON.stringify({ active: false, stoppedAt: new Date().toISOString() }));
       const closed = await closeAllProfiles();
       await tgSendHtml(
         chatId,
@@ -1195,6 +1202,7 @@ async function handleTelegramUpdate(upd: any) {
     await sendMainMenu(chatId);
   } else if (/^\/stop/i.test(text)) {
     tgState.abortRequested = true;
+    setSetting('pump_auto_resume', JSON.stringify({ active: false, stoppedAt: new Date().toISOString() }));
     const closed = await closeAllProfiles();
     await tgApi(activeToken, 'sendMessage', { chat_id: chatId, text: `🛑 Đã dừng toàn bộ & đóng ${closed} Chrome.` });
   } else if (/^\/status/i.test(text)) {
@@ -1270,10 +1278,36 @@ export function autoStartTelegramIfConfigured() {
   if (!savedToken) return;
   const attemptStart = () => {
     if (tgState.running) return;
-    void startTelegramBot({ token: savedToken, silent: true }).catch((e) => {
-      tgState.lastError = e?.message || String(e);
-      setTimeout(attemptStart, 15_000);
-    });
+    void startTelegramBot({ token: savedToken, silent: true })
+      .then((status) => {
+        // If server crashed or PC rebooted mid-pump, automatically resume continuous pump unless Danny explicitly clicked Stop!
+        const rawResume = getSetting('pump_auto_resume', '').trim();
+        if (!rawResume || tgState.pumpActive) return;
+        try {
+          const cfg = JSON.parse(rawResume) as {
+            active?: boolean;
+            poolMode?: 'omni_30' | 'live_only';
+            threads?: number;
+            chatId?: number;
+          };
+          const resumeChat = Number(cfg.chatId || status.chatId || 0);
+          if (cfg.active && resumeChat && (cfg.poolMode === 'omni_30' || cfg.poolMode === 'live_only')) {
+            const threads = Math.max(1, Math.min(7, Number(cfg.threads || 7)));
+            setTimeout(() => {
+              if (tgState.pumpActive || !tgState.running) return;
+              void tgSendHtml(
+                resumeChat,
+                `🔄 <b>Server vừa tự hồi phục 24/7</b> — tự động chạy tiếp luồng <b>${cfg.poolMode === 'omni_30' ? '30 Acc Omni Live' : 'Toàn Bộ Acc Live'} (${threads} luồng)</b>.`,
+              ).catch(() => {});
+              void runTrafficLoopFromTelegram(resumeChat, [], threads, true, cfg.poolMode!);
+            }, 10_000);
+          }
+        } catch {}
+      })
+      .catch((e) => {
+        tgState.lastError = e?.message || String(e);
+        setTimeout(attemptStart, 15_000);
+      });
   };
   attemptStart();
 }

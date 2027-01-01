@@ -457,7 +457,7 @@ async function applyCdpOverrides(page: Page, fp: FingerprintConfig, windowMode =
     // NEVER call Network.setUserAgentOverride on desktop Chrome — calling it without full metadata wipes Sec-CH-UA & brands=[]!
     // Only override UA on mobile emulation WITH complete genuine "Google Chrome" userAgentMetadata.
     if (fp.isMobile) {
-      const major = String(fp.chromeMajor || '159');
+      const major = String(fp.chromeMajor || '141');
       await cdp
         .send('Network.setUserAgentOverride', {
           userAgent: fp.userAgent,

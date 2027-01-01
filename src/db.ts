@@ -921,7 +921,7 @@ export function createProfile(input: {
 }): ProfileRow {
   const now = new Date().toISOString();
   const os: OsType = input.os || 'windows';
-  const activeMajor = String(getSetting('active_chrome_version', '159.0.8154.112')).match(/^(\d+)/)?.[1] || '159';
+  const activeMajor = String(getSetting('active_chrome_version', '141.0.7390.125')).match(/^(\d+)/)?.[1] || '141';
   const fp = generateFingerprint(os, { chromeMajor: activeMajor, ...(input.fingerprint || {}) });
   const startupUrl = (input.startup_url || getSetting('default_startup_url', 'https://whoer.net/')).trim();
   const res = getDb()
