@@ -36,7 +36,7 @@ export async function getOmniLiveLinkStatus(): Promise<OmniLinkStatus> {
     ? readdirSync(OMNI_PROFILES_ROOT).filter((f) => /^\d+-/.test(f)).length
     : 0;
   return {
-    autoSyncEnabled: getSetting('omni_auto_sync', 'true') !== 'false',
+    autoSyncEnabled: getSetting('omni_auto_sync', 'false') === 'true',
     intervalMinutes: Math.max(5, Number(getSetting('omni_sync_interval_min', '15')) || 15),
     omniApiOnline,
     omniLocalFoldersCount,
@@ -65,7 +65,8 @@ export async function runOmniIncrementalSync(options?: { forceCookies?: boolean 
     const now = new Date().toISOString();
 
     if (online) {
-      const rep = await migrateAllFromOmnilogin({ copyUserData: false });
+      // Never overwrite DannyBrowser's managed XXProxies during background incremental sync
+      const rep = await migrateAllFromOmnilogin({ copyUserData: false, syncProxies: false });
       let cookieNote = '';
       if (options?.forceCookies) {
         const ck = await syncAllCookiesFromOmnilogin({ onlyEmpty: false });
@@ -110,7 +111,7 @@ export async function runOmniIncrementalSync(options?: { forceCookies?: boolean 
 export function startOmniLiveSyncLoop(): void {
   if (syncTimer) return;
   syncTimer = setInterval(() => {
-    if (getSetting('omni_auto_sync', 'true') === 'false') return;
+    if (getSetting('omni_auto_sync', 'false') !== 'true') return;
     const intervalMin = Math.max(5, Number(getSetting('omni_sync_interval_min', '15')) || 15);
     const last = getSetting('omni_last_sync_at', '');
     const elapsedMin = last ? (Date.now() - new Date(last).getTime()) / 60_000 : 9999;

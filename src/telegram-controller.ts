@@ -460,8 +460,8 @@ async function runTrafficLoopFromTelegram(
   try {
     do {
       tgState.round++;
-      // Auto-sync all active XXProxies (7/7) before every round
-      await syncXxProxiesIntoDb().catch(() => {});
+      // Auto-sync all active XXProxies (7/7) and prune stale/dead XXProxies before every round
+      await syncXxProxiesIntoDb({ replaceExistingXx: true }).catch(() => {});
 
       const allProfsNow = listProfiles();
       const profById = new Map(allProfsNow.map((p) => [p.id, p]));

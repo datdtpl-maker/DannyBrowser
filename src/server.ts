@@ -954,7 +954,7 @@ process.on('unhandledRejection', (reason) => {
 
 // Initialize SQLite + XXProxy 7/7 Auto-Sync + Scheduler + Kernel Auto-Check + Omni Live-Sync + Realtime Cookie Monitor + Silent Telegram Auto-Start
 getDb();
-void syncXxProxiesIntoDb().catch(() => {});
+void syncXxProxiesIntoDb({ replaceExistingXx: true }).catch(() => {});
 startSchedulerLoop();
 startKernelAutoCheckLoop();
 startOmniLiveSyncLoop();

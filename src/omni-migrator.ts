@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import {
   PROFILES_DATA_DIR,
   getDb,
+  getSetting,
   listGroups,
   listProfiles,
   listProxies,
@@ -107,9 +108,12 @@ async function safeCopyUserData(srcDir: string, dstDir: string, forceOverwrite =
  * Performs a full 1:1 non-destructive backup/migration from running Omnilogin App (localhost:35353)
  * into DannyBrowser Studio SQLite + isolated profile folders, preserving EXACT Profile IDs (37..66)!
  */
-export async function migrateAllFromOmnilogin(options?: { copyUserData?: boolean; forceOverwrite?: boolean }): Promise<MigrationReport> {
+export async function migrateAllFromOmnilogin(options?: { copyUserData?: boolean; forceOverwrite?: boolean; syncProxies?: boolean }): Promise<MigrationReport> {
   const copyData = options?.copyUserData !== false;
   const forceOverwrite = options?.forceOverwrite === true;
+  // Never re-import stale/dead Omnilogin proxies when DannyBrowser manages proxies via XXProxy API Key
+  const hasXxProxyKey = Boolean(getSetting('xxproxy_api_key', '').trim());
+  const shouldSyncProxies = options?.syncProxies !== undefined ? options.syncProxies : !hasXxProxyKey;
   const db = getDb();
   const now = new Date().toISOString();
 
@@ -146,14 +150,22 @@ export async function migrateAllFromOmnilogin(options?: { copyUserData?: boolean
     }
   }
 
-  // 2. Sync Proxies (deduplicated by host:port)
+  // 2. Sync Proxies (deduplicated by host:port) — SKIPPED when DannyBrowser manages XXProxy directly
+  const existingProxies = listProxies();
   const proxyMap = new Map<string, number>();
-  for (const p of listProxies()) {
+  const aliveProxyIdSet = new Set<number>();
+  const aliveProxyIds: number[] = [];
+  for (const p of existingProxies) {
     proxyMap.set(`${p.host.toLowerCase()}:${p.port}`, p.id);
+    if (p.status === 'alive') {
+      aliveProxyIdSet.add(p.id);
+      aliveProxyIds.push(p.id);
+    }
   }
 
   let proxiesImported = 0;
   const ensureProxy = (prx: any): number | null => {
+    if (!shouldSyncProxies) return null;
     if (!prx || !prx.host || !prx.port) return null;
     const host = String(prx.host).trim();
     const port = Number(prx.port);
@@ -191,7 +203,9 @@ export async function migrateAllFromOmnilogin(options?: { copyUserData?: boolean
     return id;
   };
 
-  for (const prx of omniProxies) ensureProxy(prx);
+  if (shouldSyncProxies) {
+    for (const prx of omniProxies) ensureProxy(prx);
+  }
 
   // 3. Sync ALL Profiles preserving EXACT Omnilogin IDs (37..66) + real Chrome user-data sessions!
   const omniFolders = existsSync(OMNI_PROFILES_ROOT) ? readdirSync(OMNI_PROFILES_ROOT) : [];
@@ -234,18 +248,26 @@ export async function migrateAllFromOmnilogin(options?: { copyUserData?: boolean
       clientRectsNoise: true,
     });
 
-    const existing = db.prepare(`SELECT id, group_id FROM profiles WHERE id = ?`).get(id) as { id: number; group_id: number | null } | undefined;
+    const existing = db.prepare(`SELECT id, group_id, proxy_id FROM profiles WHERE id = ?`).get(id) as { id: number; group_id: number | null; proxy_id: number | null } | undefined;
     if (existing) {
-      // Preserve Danny's assigned group_id in DannyBrowser (never overwrite back to Default group!)
+      // Preserve Danny's assigned group_id AND never overwrite an existing alive/managed proxy_id with stale Omnilogin proxies!
       const keepGroupId = existing.group_id ?? groupId;
+      const keepProxyId = !shouldSyncProxies
+        ? existing.proxy_id
+        : existing.proxy_id && aliveProxyIdSet.has(existing.proxy_id)
+        ? existing.proxy_id
+        : (proxyId ?? existing.proxy_id);
       db.prepare(
         `UPDATE profiles SET name = ?, group_id = ?, proxy_id = ?, os = ?, notes = ?, tags = ?, startup_url = ? WHERE id = ?`,
-      ).run(name, keepGroupId, proxyId, os, notes, tags, startupUrl, id);
+      ).run(name, keepGroupId, keepProxyId, os, notes, tags, startupUrl, id);
     } else {
+      const initialProxyId = shouldSyncProxies
+        ? proxyId
+        : (aliveProxyIds.length > 0 ? aliveProxyIds[profilesImported % aliveProxyIds.length] : null);
       db.prepare(
         `INSERT INTO profiles (id, name, group_id, proxy_id, os, notes, tags, startup_url, fingerprint_json, cookies_json, status, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'stopped', ?)`,
-      ).run(id, name, groupId, proxyId, os, notes, tags, startupUrl, JSON.stringify(fp), op.date_created || now);
+      ).run(id, name, groupId, initialProxyId, os, notes, tags, startupUrl, JSON.stringify(fp), op.date_created || now);
     }
     profilesImported++;
 

@@ -218,16 +218,28 @@ export async function syncXxProxiesIntoDb(options?: {
     }
 
     let distributedProfiles = 0;
-    if (options?.autoDistribute) {
-      const aliveProxies = listProxies()
-        .filter((p) => p.status === 'alive')
-        .sort((a, b) => a.id - b.id);
-      if (aliveProxies.length > 0) {
+    const aliveProxiesAfter = listProxies()
+      .filter((p) => p.status === 'alive')
+      .sort((a, b) => a.id - b.id);
+    if (aliveProxiesAfter.length > 0) {
+      const aliveIdSet = new Set(aliveProxiesAfter.map((p) => p.id));
+      if (options?.autoDistribute) {
         const allProfs = db.prepare(`SELECT id FROM profiles ORDER BY id ASC`).all() as Array<{ id: number }>;
         for (let i = 0; i < allProfs.length; i++) {
-          const px = aliveProxies[i % aliveProxies.length];
+          const px = aliveProxiesAfter[i % aliveProxiesAfter.length];
           db.prepare(`UPDATE profiles SET proxy_id = ? WHERE id = ?`).run(px.id, allProfs[i].id);
           distributedProfiles++;
+        }
+      } else {
+        // Heal any profiles pointing to NULL or dead/deleted proxies without disturbing already-alive assignments
+        const allProfs = db.prepare(`SELECT id, proxy_id FROM profiles ORDER BY id ASC`).all() as Array<{ id: number; proxy_id: number | null }>;
+        for (let i = 0; i < allProfs.length; i++) {
+          const curPid = allProfs[i].proxy_id;
+          if (!curPid || !aliveIdSet.has(curPid)) {
+            const px = aliveProxiesAfter[i % aliveProxiesAfter.length];
+            db.prepare(`UPDATE profiles SET proxy_id = ? WHERE id = ?`).run(px.id, allProfs[i].id);
+            distributedProfiles++;
+          }
         }
       }
     }
@@ -279,7 +291,8 @@ async function resolveProxyWithXxRotateAndFallback(proxy: ProxyRow): Promise<Pro
           });
           if (rotRes.ok) {
             xxLastRotatedByPort.set(effective.port, Date.now());
-            await new Promise((r) => setTimeout(r, 2500));
+            // 4G modem reconnects typically take 3-10s after IP rotation; wait before polling TCP
+            await new Promise((r) => setTimeout(r, 4000));
             const freshRes = await fetch('https://app.xxproxy.com/api/public/proxies', {
               headers: { 'x-api-key': apiKey },
               signal: AbortSignal.timeout(12000),
@@ -300,17 +313,29 @@ async function resolveProxyWithXxRotateAndFallback(proxy: ProxyRow): Promise<Pro
         }
       }
     } catch {
-      // Proceed to TCP reachability check below
+      // Proceed to TCP reachability retries below
     }
   }
 
-  // Automatic Direct-Network fallback if proxy is expired or unreachable
-  const reachable = await testTcpReachable(effective.host, effective.port, 4500);
-  if (!reachable) {
-    console.warn(`[proxy-fallback] Proxy ${effective.host}:${effective.port} unreachable/expired -> falling back to Direct machine network`);
-    return null;
+  // Retry TCP reachability up to 4 times (4G IP rotate can briefly disconnect for 5-12s)
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (await testTcpReachable(effective.host, effective.port, 4000)) {
+      return effective;
+    }
+    if (attempt < 3) await new Promise((r) => setTimeout(r, 2000));
   }
-  return effective;
+
+  // Before ever leaking to Direct machine network, fail over to another ALIVE proxy in DannyBrowser DB!
+  const backupProxies = listProxies().filter((p) => p.id !== effective.id && p.status === 'alive');
+  for (const alt of backupProxies) {
+    if (await testTcpReachable(alt.host, alt.port, 3500)) {
+      console.warn(`[proxy-failover] Proxy ${effective.host}:${effective.port} unreachable -> switched cleanly to alive Proxy#${alt.id} (${alt.host}:${alt.port})`);
+      return alt;
+    }
+  }
+
+  console.warn(`[proxy-fallback] Proxy ${effective.host}:${effective.port} & all backup proxies unreachable -> falling back to Direct machine network`);
+  return null;
 }
 
 function getFreePort(): Promise<number> {
@@ -927,10 +952,11 @@ export async function openProfile(
         void syncLiveCookiesToDb(profile.id, context, activeP, false);
       }, 5_000);
 
+      const taskkillExe = process.env.SystemRoot ? join(process.env.SystemRoot, 'System32', 'taskkill.exe') : 'taskkill.exe';
       const killProcessTree = (pid: number) => {
         if (!pid || pid <= 0) return;
         if (process.platform === 'win32') {
-          execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
+          execFile(taskkillExe, ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
         } else {
           try {
             process.kill(pid, 'SIGKILL');
@@ -1014,11 +1040,12 @@ export async function closeProfile(profileId: number): Promise<boolean> {
     await withTimeout(sess.browser.close().catch(() => {}), 2500);
   }
   await new Promise<void>((resolve) => {
-    if (sess.proc.exitCode !== null || sess.proc.killed) return resolve();
+    if (sess.proc.exitCode !== null) return resolve();
+    const taskkillExe = process.env.SystemRoot ? join(process.env.SystemRoot, 'System32', 'taskkill.exe') : 'taskkill.exe';
     const timer = setTimeout(() => {
       try {
         if (process.platform === 'win32' && sess.pid > 0) {
-          execFile('taskkill', ['/PID', String(sess.pid), '/T', '/F'], { windowsHide: true }, () => resolve());
+          execFile(taskkillExe, ['/PID', String(sess.pid), '/T', '/F'], { windowsHide: true }, () => resolve());
           return;
         }
         if (!sess.proc.killed) sess.proc.kill('SIGKILL');
