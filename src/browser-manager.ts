@@ -571,27 +571,30 @@ export async function openProfile(
 
     const browserDir = join(APP_ROOT, 'browser');
     const standaloneCandidates = [
-      join(browserDir, 'chromium-159', 'ungoogled-chromium_159.0.8154.112-1.1_windows_x64', 'chrome.exe'),
       join(browserDir, 'chromium-141', 'Chrome-bin', 'chrome.exe'),
     ];
     const configuredPath = getSetting('chrome_path', '').trim();
+    const isUngoogled = /ungoogled-chromium/i.test(configuredPath);
     const isConfiguredStandalone =
       configuredPath &&
+      !isUngoogled &&
       configuredPath.toLowerCase().startsWith(browserDir.toLowerCase()) &&
       existsSync(configuredPath);
 
-    // STRICT ENGINE LOCK (GSC & Cookie Integrity):
-    // ALWAYS use DannyBrowser's single locked standalone anti-detect Chromium kernel (v10 DPAPI).
-    // NEVER switch or fall back to System Google Chrome (v20 App-Bound Encryption), which revokes Google SIDCC sessions!
+    // STRICT ENGINE LOCK (GSC <a ping> & Cookie v10 Integrity):
+    // 1. NEVER use System Google Chrome (v20 App-Bound Encryption -> revokes SIDCC!).
+    // 2. NEVER use Ungoogled-Chromium (hard-disables HTML5 <a ping="/url?..."> -> GSC counts 0 clicks!).
+    // Always lock to DannyBrowser's standalone Anti-Detect Chromium (pingFired=true, webdriver=false, v10 DPAPI).
     const lockedStandalonePath =
       (isConfiguredStandalone ? configuredPath : '') ||
       standaloneCandidates.find((p) => existsSync(p)) ||
       '';
     if (!lockedStandalonePath) {
-      throw new Error(`Không tìm thấy nhân Chromium độc lập của DannyBrowser trong "${browserDir}". Hãy cài nhân trong mục Nhân & Vân Tay.`);
+      throw new Error(`Không tìm thấy nhân Anti-Detect Chromium (có hỗ trợ <a ping> GSC) trong "${browserDir}".`);
     }
     if (!isConfiguredStandalone) {
       setSetting('chrome_path', lockedStandalonePath);
+      setSetting('active_chrome_version', '141.0.7390.125');
     }
     const chromePath = lockedStandalonePath;
 
@@ -654,7 +657,6 @@ export async function openProfile(
       `--window-size=${rect.w},${rect.h}`,
       '--no-first-run',
       '--no-default-browser-check',
-      '--metrics-recording-only',
       '--password-store=basic',
       '--use-mock-keychain',
       '--hide-crash-restore-bubble',
@@ -668,7 +670,6 @@ export async function openProfile(
       '--disable-ipc-flooding-protection',
       '--disable-notifications',
       '--deny-permission-prompts',
-      '--disable-background-networking',
       '--disable-sync',
       '--disable-default-apps',
       '--disable-component-update',

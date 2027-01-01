@@ -99,11 +99,11 @@ export async function listInstalledKernels(): Promise<KernelEntry[]> {
       const ver = (await readExeVersion(exe)) || d.name.replace(/[^0-9.]/g, '') || '141.0.0.0';
       const major = majorFromVersion(ver);
       const isUngoogled = exe.toLowerCase().includes('ungoogled-chromium');
+      // Skip Ungoogled-Chromium builds: they hard-disable <a ping="/url?..."> which drops 100% of Google Search Console clicks!
+      if (isUngoogled) continue;
       list.push({
         id: `app-${d.name}`,
-        label: isUngoogled
-          ? `Ungoogled-Chromium ${major} (DannyBrowser)`
-          : `Anti-Detect Chromium ${major} (DannyBrowser)`,
+        label: `Anti-Detect Chromium ${major} (DannyBrowser • GSC Ping OK)`,
         major,
         version: ver,
         exePath: exe,
@@ -146,35 +146,8 @@ export async function listInstalledKernels(): Promise<KernelEntry[]> {
 }
 
 export async function checkOnlineLatestChromium(): Promise<KernelStatusReport['latestOnlineStable']> {
-  // Check Ungoogled-Chromium Windows official portable releases first (clean anti-detect base, zero Google CfT branding!)
-  try {
-    const res = await fetch('https://api.github.com/repos/ungoogled-software/ungoogled-chromium-windows/releases/latest', {
-      headers: { 'User-Agent': 'DannyBrowser-Studio/2.0' },
-      signal: AbortSignal.timeout(12000),
-    });
-    if (res.ok) {
-      const rel = (await res.json()) as {
-        tag_name?: string;
-        assets?: Array<{ name: string; browser_download_url: string }>;
-      };
-      const tag = String(rel.tag_name || '');
-      const verMatch = tag.match(/(\d+\.\d+\.\d+\.\d+)/);
-      const version = verMatch ? verMatch[1] : tag;
-      const major = majorFromVersion(version, 0);
-      const zipAsset = (rel.assets || []).find((a) => /windows_x64\.zip$/i.test(a.name));
-      if (major > 0 && zipAsset) {
-        return {
-          version,
-          major,
-          downloadUrl: zipAsset.browser_download_url,
-          source: 'Ungoogled-Chromium Official (GitHub)',
-          updateAvailable: false,
-        };
-      }
-    }
-  } catch {}
-
-  // Fallback to Google Chrome for Testing Stable API for version visibility
+  // ONLY use official Google Chrome for Testing Stable (preserves HTML5 <a ping="/url?..."> for GSC click counting + v10 DPAPI!).
+  // NEVER use Ungoogled-Chromium because it strips hyperlink auditing (<a ping>) and breaks GSC attribution.
   try {
     const res = await fetch('https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json', {
       signal: AbortSignal.timeout(10000),
@@ -188,7 +161,7 @@ export async function checkOnlineLatestChromium(): Promise<KernelStatusReport['l
           version: String(stable.version),
           major: majorFromVersion(stable.version, 0),
           downloadUrl: String(win64?.url || ''),
-          source: 'Chromium Stable Channel',
+          source: 'Official Chromium Stable (GSC Ping OK)',
           updateAvailable: false,
         };
       }
