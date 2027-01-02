@@ -192,9 +192,10 @@ export async function checkProfileCookieLiveHttp(
             headers: { Cookie: accHeader, 'User-Agent': ua, 'Accept-Language': 'vi-VN,vi;q=0.9,en;q=0.8' },
             signal: AbortSignal.timeout(8000),
           });
-          const parsed = JSON.parse(await listRes.text());
+          const parsed = JSON.parse((await listRes.text()).replace(/^\)\]\}'\s*/, ''));
           const accounts = Array.isArray(parsed?.[1]) ? parsed[1] : [];
-          const liveAcc = accounts.find((a: any) => Array.isArray(a) && a[5] === 1 && a[6] === 1 && a[7] === 0);
+          // a[9] === 1 verifies Google Search session is actively valid (a[9] === 0 means signed-out on Search!)
+          const liveAcc = accounts.find((a: any) => Array.isArray(a) && a[5] === 1 && a[6] === 1 && a[7] === 0 && a[9] === 1);
           if (liveAcc) {
             status = 'logged_in';
             const accEmail = String(liveAcc[3] || '').trim().toLowerCase();

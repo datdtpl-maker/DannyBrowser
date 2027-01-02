@@ -1614,14 +1614,39 @@ async function extractGoogleResults() {
       .map((anchor) => {
         try {
           const url = new URL(anchor.href);
+          const h3El = anchor.querySelector('h3');
           const title =
-            (anchor.querySelector('h3') && anchor.querySelector('h3').textContent.trim()) ||
+            (h3El && h3El.textContent.trim()) ||
             (anchor.textContent || '').trim();
+          let resolvedUrl = url.href;
+          let resolvedHost = url.hostname;
+          let isGoogleGoto = false;
+
+          // Support Google's encrypted /goto?url=CAES... SERP redirect links by extracting the real destination host from <cite> / card text
+          if (url.hostname.includes('google.') && url.pathname === '/goto' && h3El) {
+            const card = anchor.closest('div.MjjYud, div.g, div.tF2Cxc, div.N54PNb') || anchor.parentElement || anchor;
+            const citeText = Array.from(card.querySelectorAll('cite'))
+              .map((c) => (c.textContent || '').trim())
+              .find(Boolean) || '';
+            const rawCandidate = citeText || (anchor.textContent || '');
+            const urlMatch = rawCandidate.match(/https?:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)+)/i)
+              || rawCandidate.match(/\b([a-z0-9-]+\.(?:com|vn|net|org|edu|gov|io|co|info|biz)(?:\.[a-z]{2})?)\b/i);
+            if (urlMatch) {
+              const extractedHost = urlMatch[1].toLowerCase().replace(/^www\./, '');
+              if (extractedHost && !blockedHosts.some((bh) => extractedHost.includes(bh))) {
+                resolvedHost = extractedHost;
+                resolvedUrl = `https://${extractedHost}/`;
+                isGoogleGoto = true;
+              }
+            }
+          }
+
           return {
             title: title.replace(/\s+/g, ' ').slice(0, 180),
             clickUrl: url.href,
-            url: url.href,
-            host: url.hostname,
+            url: resolvedUrl,
+            host: resolvedHost,
+            isGoogleGoto,
           };
         } catch {
           return null;
@@ -1630,6 +1655,7 @@ async function extractGoogleResults() {
       .filter(Boolean)
       .filter((item) => item.title && item.url.startsWith('http'))
       .filter((item) => {
+        if (item.isGoogleGoto) return true;
         if (!blockedHosts.some((host) => item.host.includes(host))) return true;
         return item.host.includes('google.') && new URL(item.url).searchParams.has('q');
       })
@@ -1640,7 +1666,7 @@ async function extractGoogleResults() {
   const results = rawResults
     .map((result) => {
       try {
-        const decodedUrl = decodeGoogleHref(result.clickUrl || result.url);
+        const decodedUrl = result.isGoogleGoto ? result.url : decodeGoogleHref(result.clickUrl || result.url);
         const parsed = new URL(decodedUrl);
         return {
           ...result,
@@ -2357,6 +2383,7 @@ async function tryClickGoogleResult(result, label, options = {}) {
 
     const targetClean = clean(info.expectedUrl);
     const targetHost = normalize(info.targetHost);
+    const targetClickUrl = String(info.clickUrl || '');
 
     const allAnchors = Array.from(document.querySelectorAll('a[href]'));
     for (let i = 0; i < allAnchors.length; i++) {
@@ -2370,7 +2397,17 @@ async function tryClickGoogleResult(result, label, options = {}) {
         const host = normalize(parsed.hostname);
         const cl = clean(parsed.href);
 
-        if (host.includes('google.') && (parsed.pathname === '/url' || parsed.pathname === '/search')) {
+        if (targetClickUrl && (parsed.href === targetClickUrl || a.href === targetClickUrl)) {
+          isMatch = true;
+        } else if (host.includes('google.') && parsed.pathname === '/goto' && a.querySelector('h3')) {
+          const card = a.closest('div.MjjYud, div.g, div.tF2Cxc, div.N54PNb') || a.parentElement || a;
+          const citeText = Array.from(card.querySelectorAll('cite'))
+            .map((c) => (c.textContent || '').toLowerCase())
+            .join(' ');
+          if (citeText.includes(targetHost)) {
+            isMatch = true;
+          }
+        } else if (host.includes('google.') && (parsed.pathname === '/url' || parsed.pathname === '/search')) {
           const actual = parsed.searchParams.get('q') || parsed.searchParams.get('url') || parsed.searchParams.get('adurl') || '';
           if (actual) {
             const actualParsed = new URL(actual);
@@ -2399,7 +2436,7 @@ async function tryClickGoogleResult(result, label, options = {}) {
       }
     }
     return { found: false };
-  }, { expectedUrl, targetHost }).catch(() => ({ found: false }));
+  }, { expectedUrl, targetHost, clickUrl: result.clickUrl || '' }).catch(() => ({ found: false }));
 
   if (!targetInfo || !targetInfo.found) {
     console.log(`${label} Target anchor not found in DOM for: ${expectedUrl}`);

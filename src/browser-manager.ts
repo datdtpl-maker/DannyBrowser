@@ -1,6 +1,6 @@
 // TypeScript (Node.js ESM, Windows) — Isolated Chrome Anti-Detect Profile Launcher & CDP Session Manager
 
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { join } from 'node:path';
@@ -437,6 +437,19 @@ function ensureHideTaskbarScript(): string {
   return HIDE_TASKBAR_PS1;
 }
 
+function killOrphanChromeForProfile(profileId: number): void {
+  if (process.platform !== 'win32' || !profileId) return;
+  try {
+    const marker = `profile_${profileId}\\user-data`;
+    const ps = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*${marker}*' -and $_.CommandLine -notlike '*--type=*' } | ForEach-Object { & "$env:SystemRoot\\System32\\taskkill.exe" /PID $_.ProcessId /T /F 2>$null | Out-Null }`;
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', ps], {
+      windowsHide: true,
+      timeout: 7000,
+      stdio: 'ignore',
+    });
+  } catch {}
+}
+
 function hideChromeWindowFromTaskbar(pid: number): void {
   if (process.platform !== 'win32' || !pid || pid <= 0) return;
   try {
@@ -735,6 +748,8 @@ export async function openProfile(
     const profileRoot = join(PROFILES_DATA_DIR, `profile_${profile.id}`);
     const userDataDir = join(profileRoot, 'user-data');
     mkdirSync(userDataDir, { recursive: true });
+    // Sweep any orphan zombie Chrome still holding this profile's OS lock before spawning a fresh instance
+    killOrphanChromeForProfile(profile.id);
     // Clear stale DevTools/Lock files left by any previously terminated Chrome so retries never hang on CDP startup
     for (const stale of ['DevToolsActivePort', 'SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
       try {
@@ -995,7 +1010,12 @@ export async function openProfile(
       return session;
     } catch (err) {
       try {
-        proc.kill('SIGTERM');
+        if (process.platform === 'win32' && proc.pid && proc.pid > 0) {
+          const taskkillExe = process.env.SystemRoot ? join(process.env.SystemRoot, 'System32', 'taskkill.exe') : 'taskkill.exe';
+          execFile(taskkillExe, ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }, () => {});
+        } else {
+          proc.kill('SIGKILL');
+        }
       } catch {}
       if (tunnel) await tunnel.close().catch(() => {});
       throw err;
@@ -1013,6 +1033,7 @@ export async function openProfile(
 export async function closeProfile(profileId: number): Promise<boolean> {
   const sess = activeSessions.get(profileId);
   if (!sess) {
+    killOrphanChromeForProfile(profileId);
     updateProfile(profileId, { status: 'stopped' });
     return false;
   }
